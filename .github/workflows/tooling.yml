@@ -39,8 +39,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes clang-18 clang-format-18 clang-tidy-18 lld-18 make pkg-config tar unzip wget meson ninja-build cmake bison flex glslang-tools
-          # The ps5-opengl SDK build's generator scripts need these (u_format: yaml, builtin types: mako).
-          python3 -m pip install --quiet pyyaml mako
+          # The ps5-opengl SDK build's generator scripts need these (u_format: yaml, builtin types: mako);
+          # mesa 26.2 needs meson >= 1.4.0 but Ubuntu 24.04's apt meson is 1.3.2, so take it from pip.
+          python3 -m pip install --quiet pyyaml mako meson
 
       - name: Read app identity and version
         shell: bash
