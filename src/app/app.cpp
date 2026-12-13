@@ -5,6 +5,7 @@
 
 #include "app/app.hpp"
 #include "app/uthmani_text.hpp"
+#include "core/version.hpp"
 #include "platform/ps5/system.hpp"
 
 #include <algorithm>
@@ -42,6 +43,11 @@ bool App::init(const std::string &db_path, const std::string &store_path,
                const hui::ui::Fonts *fonts, hui::audio::Mixer *mixer, std::string *error)
 {
     fonts_ = fonts;
+    // The About row shows the build this app is running: the packaged
+    // contentVersion, which matches the GitHub release tag.
+    about_version_ = hui::read_content_version("/app0/sce_sys/param.json");
+    if (about_version_.empty())
+        about_version_ = "unknown";
     if (!db_.open(db_path, error))
         return false;
     if (!store_.open(store_path, error))
@@ -169,6 +175,7 @@ void App::apply_settings()
         list->style.theme = theme_;
     search_field_.style.theme = theme_;
     search_keyboard_.style.theme = theme_;
+    restart_dialog_.style.theme = theme_;
 }
 
 hui::ui::Theme App::pick_theme(bool dark)
@@ -458,6 +465,7 @@ void App::rebuild_home()
                      3});
     items.push_back(
         {"Settings", "Theme, text sizes, translation", "", "", {}, true, false, false, 4});
+    items.push_back({"Quit", "Exit Noble Quran", "", "", {}, true, false, false, 5});
     home_.set_items(items);
 }
 
@@ -560,7 +568,7 @@ void App::rebuild_settings()
     items.push_back(row("About",
                         "by Zahir Ali  ·  jet2230@gmail.com  ·  Tanzil text  ·  Yasser "
                         "Ad-Dussary",
-                        "v1.0", 4));
+                        about_version_, 4));
     items.push_back(row("Software update", "New versions from the project's GitHub releases",
                         updater_.status_text(), 5));
     settings_.set_items(items);
@@ -593,6 +601,31 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
     last_frame_us_ = now_us;
 
+    // An update that landed waits for the restart: prompt once, and its
+    // button exits so the new build runs on the next launch.
+    if (!update_prompt_shown_ && updater_.state() == UpdateManager::State::kApplied)
+    {
+        update_prompt_shown_ = true;
+        hui::ui::DialogContent content;
+        content.icon = hui::ui::StatusKind::success;
+        content.title = "Update installed";
+        content.body = "Restart Noble Quran to use the new version.";
+        content.buttons = {{"Restart", hui::ui::ButtonKind::primary, false}};
+        content.default_button = 0;
+        restart_dialog_.open(content, feedback);
+    }
+    // The prompt is modal: while it is open it takes every input, so the
+    // screen behind waits. Its exit animation keeps running after a dismiss.
+    if (restart_dialog_.is_open())
+    {
+        const hui::ui::Event event = restart_dialog_.handle(input, feedback);
+        restart_dialog_.update(dt);
+        if (event == hui::ui::Event::activated)
+            hui::sys::quit(); // [[noreturn]] — the new build runs on relaunch
+        return;
+    }
+    restart_dialog_.update(dt);
+
     switch (screen_)
     {
     case Screen::kHome:
@@ -618,14 +651,17 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                 show_bookmarks();
                 feedback.play(hui::audio::Cue::open);
                 break;
+            case 5:
+                // Quit lives on the main menu: leave the app. The O button
+                // no longer quits anywhere.
+                hui::sys::quit(); // [[noreturn]]
             default:
                 show_settings();
                 feedback.play(hui::audio::Cue::open);
                 break;
             }
         }
-        else if (event == hui::ui::Event::cancelled)
-            hui::sys::quit();
+        // The O button no longer quits; Quit is a row on this menu.
         home_.update(dt);
         break;
     }
@@ -688,11 +724,14 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
     case Screen::kSettings:
     {
-        // The update row's value is live: the check runs on a worker thread
-        // and the row is last, so its text is refreshed from the manager.
-        if (!settings_.items().empty())
-            settings_.item(static_cast<int>(settings_.items().size()) - 1).value =
-                updater_.status_text();
+        // The update row's value is live: the check runs on a worker thread,
+        // so its text is refreshed from the manager. Find the row by tag.
+        for (int i = 0; i < static_cast<int>(settings_.items().size()); ++i)
+            if (settings_.item(i).tag == 5)
+            {
+                settings_.item(i).value = updater_.status_text();
+                break;
+            }
         const hui::ui::Event event = settings_.handle(input, feedback);
         if (event == hui::ui::Event::activated)
         {
@@ -916,7 +955,6 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
 
 void App::draw(hui::ui::Canvas &canvas, float time)
 {
-    (void)time;
     hui::gfx::DrawList &list = list_;
     list.clear();
 
@@ -924,13 +962,12 @@ void App::draw(hui::ui::Canvas &canvas, float time)
     {
     case Screen::kHome:
     {
-        // The store's opening: a small tracked eyebrow in the accent colour
-        // above the display headline.
-        hui::ui::text(list, fonts_->semibold, hui::ui::upper("The Noble Quran"), kSafeMargin,
-                      128.0f, 20.0f, palette_.accent, hui::gfx::Align::left, 3.0f);
-        hui::ui::text(list, fonts_->display, "Al-Quran", kSafeMargin, 170.0f, 72.0f, palette_.text);
-        hui::ui::text(list, fonts_->regular, "The Noble Quran  ·  a Mushaf for the console",
-                      kSafeMargin, 216.0f, 24.0f, palette_.text_muted);
+        // One display title, risen and faded in over the first moments after
+        // launch; `time` is seconds since the frame loop started.
+        const float t = std::clamp(time / 0.7f, 0.0f, 1.0f);
+        const float ease = 1.0f - std::pow(1.0f - t, 3.0f); // ease-out cubic
+        hui::ui::text(list, fonts_->display, "Noble Quran", kSafeMargin,
+                      196.0f + (1.0f - ease) * 28.0f, 76.0f, palette_.text.with_alpha(ease));
         home_.draw(canvas);
         break;
     }
@@ -1013,6 +1050,10 @@ void App::draw(hui::ui::Canvas &canvas, float time)
         break;
     }
     }
+
+    // The restart prompt floats over whatever screen is up, drawn last.
+    if (restart_dialog_.visible())
+        restart_dialog_.draw(canvas);
 }
 
 hui::gfx::BackdropSpec App::backdrop(float time) const

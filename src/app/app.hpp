@@ -19,6 +19,7 @@
 #include "quran/search.hpp"
 #include "quran/user_store.hpp"
 #include "ui/components/component.hpp"
+#include "ui/components/dialog.hpp"
 #include "ui/components/keyboard.hpp"
 #include "ui/components/list.hpp"
 #include "ui/components/search_field.hpp"
@@ -152,6 +153,12 @@ class App
     ReadingPalette palette_ = dark_reading_palette();
     ReadingSettings reading_settings_;
     hui::ui::Theme theme_ = hui::ui::default_theme();
+    // The restart prompt, shown once when an update lands: its button exits
+    // so the new build runs on the next launch. about_version_ is the running
+    // build's contentVersion, shown in the About row instead of a fixed one.
+    hui::ui::Dialog restart_dialog_;
+    bool update_prompt_shown_ = false;
+    std::string about_version_;
 };
 
 } // namespace alquran
