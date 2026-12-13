@@ -21,7 +21,7 @@ ps5-homebrew-ui kit, ProsperoRadio, ProsperoEden) and the content sources.
 ## Title and identity
 
 - Title ID: **PPSA99040** (free in the catalog; EVO = PPSA99039, 99050 = Homebrew UI Lab).
-- Name: **Al-Quran** · `APP_NAME=AlQuran` · category `tool`/`utilities` (reviewer may move it).
+- Name: **Noble Quran PS5** · `APP_NAME="Noble Quran PS5"` · category `tool`/`utilities` (reviewer may move it).
 - Repo: `github.com/jet2230/ps5-al-quran` · license **GPL-3.0-or-later** (kit is GPL-3.0).
 - Version scheme: catalog-style `NN.NNN.NNN` in `param.json` `contentVersion`, raised in every release; first tag `v1.0.0`, store releases tagged with the content version itself (`01.000.001`, the catalog convention — see [STORE_RELEASE.md](STORE_RELEASE.md)).
 

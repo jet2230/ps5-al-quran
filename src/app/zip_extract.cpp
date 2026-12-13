@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -63,6 +64,14 @@ bool mkdir_p(const std::string &path)
         }
     }
     return true;
+}
+
+// RAII close for the extraction's output files. unique_ptr runs this on every
+// scope exit, and a failed fopen must leave nothing for fclose to touch.
+void close_file(std::FILE *handle)
+{
+    if (handle != nullptr)
+        std::fclose(handle);
 }
 
 // Rejects the entry names that could write outside the destination: absolute
@@ -223,9 +232,12 @@ bool parse_central_directory(const std::vector<unsigned char> &data,
     return true;
 }
 
-// Inflates one raw-deflate entry; false with a message in *error.
-bool inflate_entry(const unsigned char *src, std::uint32_t comp_size, std::string *out,
-                   std::string *error)
+// Inflates one raw-deflate entry straight into the open output file, in 64 KB
+// units, chaining the CRC and counting the bytes as it goes. Streaming to the
+// file instead of building the whole entry in a string is what keeps a 55 MB
+// member from doubling the title's memory use while the archive is resident.
+bool inflate_entry(const unsigned char *src, std::uint32_t comp_size, std::FILE *out,
+                   std::uint32_t *crc, std::size_t *written, std::string *error)
 {
     z_stream strm{};
     if (inflateInit2(&strm, -15) != Z_OK)
@@ -247,11 +259,22 @@ bool inflate_entry(const unsigned char *src, std::uint32_t comp_size, std::strin
             *error = "corrupt deflate stream";
             break;
         }
-        out->append(chunk.data(), chunk.size() - strm.avail_out);
-        if (out->size() > kMaxEntryBytes)
+        const std::size_t produced = chunk.size() - strm.avail_out;
+        if (produced > 0)
         {
-            *error = "entry exceeds the size limit";
-            break;
+            if (std::fwrite(chunk.data(), 1, produced, out) != produced)
+            {
+                *error = "write to the staging folder failed";
+                break;
+            }
+            *crc = ::crc32(*crc, reinterpret_cast<const Bytef *>(chunk.data()),
+                           static_cast<uInt>(produced));
+            *written += produced;
+            if (*written > kMaxEntryBytes)
+            {
+                *error = "entry exceeds the size limit";
+                break;
+            }
         }
         if (ret == Z_STREAM_END)
         {
@@ -353,8 +376,27 @@ bool zip_extract(const std::string &zip_path, const std::string &dest_dir, std::
         }
         const unsigned char *src = &data[static_cast<std::size_t>(data_start)];
 
-        std::string content;
-        content.reserve(entry.uncomp_size);
+        // Open the destination first and stream the decoded bytes straight to
+        // it. Buffering a whole entry in memory -- the eboot alone is 55 MB --
+        // on top of the already-resident archive is what ran the title out of
+        // memory the first time this path executed on hardware.
+        const std::size_t slash = target.find_last_of('/');
+        if (slash != std::string::npos && !mkdir_p(target.substr(0, slash)))
+        {
+            *error = errno_text("mkdir for " + entry.name, errno);
+            return false;
+        }
+        std::unique_ptr<std::FILE, void (*)(std::FILE *)> out(std::fopen(target.c_str(), "wb"),
+                                                              close_file);
+        if (out == nullptr)
+        {
+            *error = errno_text("open " + target, errno);
+            return false;
+        }
+
+        std::uint32_t crc = ::crc32(0L, Z_NULL, 0);
+        std::size_t written = 0;
+        std::string decode_error;
         if (entry.method == 0)
         {
             if (entry.comp_size != entry.uncomp_size)
@@ -362,13 +404,22 @@ bool zip_extract(const std::string &zip_path, const std::string &dest_dir, std::
                 *error = "stored entry size mismatch: " + entry.name;
                 return false;
             }
-            content.assign(reinterpret_cast<const char *>(src), entry.comp_size);
+            // Stored: the bytes are already in the archive buffer, so write
+            // them out without a second copy and CRC the source directly.
+            if (entry.comp_size > 0 &&
+                std::fwrite(src, 1, entry.comp_size, out.get()) != entry.comp_size)
+            {
+                *error = errno_text("write " + target, errno);
+                return false;
+            }
+            crc = ::crc32(crc, src, static_cast<uInt>(entry.comp_size));
+            written = entry.comp_size;
         }
         else if (entry.method == 8)
         {
-            if (!inflate_entry(src, entry.comp_size, &content, error))
+            if (!inflate_entry(src, entry.comp_size, out.get(), &crc, &written, &decode_error))
             {
-                *error = *error + " (" + entry.name + ")";
+                *error = decode_error + " (" + entry.name + ")";
                 return false;
             }
         }
@@ -377,36 +428,20 @@ bool zip_extract(const std::string &zip_path, const std::string &dest_dir, std::
             *error = "unsupported compression method for " + entry.name;
             return false;
         }
-        if (content.size() != entry.uncomp_size)
+
+        if (std::fflush(out.get()) != 0)
+        {
+            *error = errno_text("write " + target, errno);
+            return false;
+        }
+        if (written != entry.uncomp_size)
         {
             *error = "size mismatch after decode: " + entry.name;
             return false;
         }
-        if (::crc32(0L, reinterpret_cast<const Bytef *>(content.data()),
-                    static_cast<uInt>(content.size())) != entry.crc)
+        if (crc != entry.crc)
         {
             *error = "CRC mismatch: " + entry.name;
-            return false;
-        }
-
-        const std::size_t slash = target.find_last_of('/');
-        if (slash != std::string::npos && !mkdir_p(target.substr(0, slash)))
-        {
-            *error = errno_text("mkdir for " + entry.name, errno);
-            return false;
-        }
-        std::FILE *out = std::fopen(target.c_str(), "wb");
-        if (out == nullptr)
-        {
-            *error = errno_text("open " + target, errno);
-            return false;
-        }
-        const std::size_t written =
-            content.empty() ? 0 : std::fwrite(content.data(), 1, content.size(), out);
-        const bool closed = std::fclose(out) == 0;
-        if (written != content.size() || !closed)
-        {
-            *error = errno_text("write " + target, errno);
             return false;
         }
     }

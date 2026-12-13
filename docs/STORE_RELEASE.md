@@ -10,7 +10,7 @@ downloads straight from that release. The catalog never hosts files itself.
 ## Format rules (what the catalog accepts)
 
 - **The only artifact format is a `.zip` of the app folder**, with the
-  folder (`PPSA99040_alquran/`) at the top of the archive. `.ffpfsc` /
+  folder (`PPSA99040_noblequranps5/`) at the top of the archive. `.ffpfsc` /
   `.ffpkg` images are NOT accepted for listings — keep them on GitHub for
   manual/ShadowMount installs, but a store release carries the zip only.
 - **One installable file per release.** A release with several installable
@@ -33,9 +33,9 @@ downloads straight from that release. The catalog never hosts files itself.
 3. `make` — dist picks up the new `param.json` (the eboot is unaffected;
    `param.json` is not embedded in it).
 4. Zip the app folder:
-   `cd dist && zip -qr PPSA99040.zip PPSA99040_alquran`
+   `cd dist && zip -qr PPSA99040.zip PPSA99040_noblequranps5`
 5. Publish the release with the zip as its only asset:
-   `gh release create <tag> dist/PPSA99040.zip --title "AlQuran <tag>" --notes-file notes.md`
+   `gh release create <tag> dist/PPSA99040.zip --title "Noble Quran PS5 <tag>" --notes-file notes.md`
    The notes become the store's release notes: short headings and bullet
    lists; images, links and HTML are not carried over.
 6. Update the catalog record and open the PR (below).
@@ -48,7 +48,7 @@ reservations):
 | Field | Value for this app |
 | --- | --- |
 | `titleid` | `PPSA99040` |
-| `name` | `AlQuran` (matches `param.json` `titleName`; unique in the catalog) |
+| `name` | `Noble Quran PS5` (matches `param.json` `titleName`; unique in the catalog) |
 | `kind` / `category` | `tool` / `utilities` (Holy Bible PPSA28190 precedent) |
 | `description` | one plain-text sentence, ≤ 200 chars |
 | `license` | `GPL-3.0` (must match what GitHub detects) |

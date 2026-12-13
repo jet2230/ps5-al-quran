@@ -22,6 +22,7 @@
 #include <curl/curl.h>
 #include <openssl/evp.h>
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -32,6 +33,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -57,8 +59,8 @@ constexpr const char *kParamPath = "/app0/sce_sys/param.json";
 constexpr const char *kCaBundle = "/app0/assets/certs/cacert.pem";
 constexpr const char *kManifestMagic = "alquran-update-manifest 1";
 
-// The install image is ~55 MB; a staged file is read whole for the atomic
-// write, so the read cap only has to clear that with room.
+// The install image is ~55 MB. Staged files are stream-copied in chunks (never
+// held whole), but the cap still rejects anything implausibly large up front.
 constexpr std::size_t kMaxStagedFileBytes = 96u << 20;
 
 bool file_exists(const std::string &path)
@@ -67,6 +69,122 @@ bool file_exists(const std::string &path)
     {
     };
     return ::stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+}
+
+// Stream-copy a staged file onto the app folder, atomically via a .tmp rename.
+// The install image is ~55 MB; holding it whole would spike the process heap
+// (the kit runs the app on a fixed 128 MiB mspace), so it moves in fixed chunks
+// and never sits in memory at once. The copy lands mode 0777: the console
+// refuses to start an app whose files are anything less (it rejects eboot.bin
+// with errno 13 otherwise).
+bool copy_staged_file(const std::string &src, const std::string &dst, std::string *error)
+{
+    struct stat info
+    {
+    };
+    if (::stat(src.c_str(), &info) != 0 || !S_ISREG(info.st_mode))
+    {
+        *error = src + ": " + std::strerror(errno);
+        return false;
+    }
+    if (static_cast<std::size_t>(info.st_size) > kMaxStagedFileBytes)
+    {
+        *error = src + ": larger than the staged-file cap";
+        return false;
+    }
+    const std::string tmp = dst + ".tmp";
+    const int in = ::open(src.c_str(), O_RDONLY);
+    if (in < 0)
+    {
+        *error = src + ": " + std::strerror(errno);
+        return false;
+    }
+    int out = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0)
+    {
+        *error = tmp + ": " + std::strerror(errno);
+        ::close(in);
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    if (::fchmod(out, 0777) != 0)
+    {
+        *error = tmp + ": " + std::strerror(errno);
+        ::close(in);
+        ::close(out);
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    // The update worker is a plain std::thread on a modest stack; a 64 KiB array
+    // frame here overflowed it (the apply loop calls this once per file, and the
+    // big eboot.bin is the first file whose copy lands on the exhausted stack).
+    // Buffer on the heap instead -- the kit hands us a 128 MiB mspace and the
+    // sibling big-file paths (sha256, zip extract) already buffer there. A failed
+    // allocation is a clean error, not a crash.
+    constexpr std::size_t kChunk = 64 * 1024;
+    char *buffer = static_cast<char *>(::malloc(kChunk));
+    if (buffer == nullptr)
+    {
+        *error = src + ": out of memory for the copy buffer";
+        ::close(in);
+        ::close(out);
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    bool ok = true;
+    while (ok)
+    {
+        const ssize_t got = ::read(in, buffer, kChunk);
+        if (got < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            *error = src + ": " + std::strerror(errno);
+            ok = false;
+            break;
+        }
+        if (got == 0)
+            break;
+        ssize_t done = 0;
+        while (done < got)
+        {
+            const ssize_t put = ::write(out, buffer + done, static_cast<std::size_t>(got - done));
+            if (put < 0)
+            {
+                if (errno == EINTR)
+                    continue;
+                *error = dst + ": " + std::strerror(errno);
+                ok = false;
+                break;
+            }
+            done += put;
+        }
+    }
+    ::close(in);
+    if (ok && ::fsync(out) != 0)
+    {
+        *error = dst + ": " + std::strerror(errno);
+        ok = false;
+    }
+    ::close(out);
+    ::free(buffer);
+    if (!ok)
+    {
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    if (::rename(tmp.c_str(), dst.c_str()) != 0)
+    {
+        // Some filesystems refuse to replace an existing file.
+        ::unlink(dst.c_str());
+        if (::rename(tmp.c_str(), dst.c_str()) != 0)
+        {
+            *error = dst + ": " + std::strerror(errno);
+            ::unlink(tmp.c_str());
+            return false;
+        }
+    }
+    return true;
 }
 
 // Same recursive mkdir as the zip extractor's: the staged tree's parents are
@@ -516,6 +634,11 @@ void UpdateManager::set_state(State state, const std::string &status)
 void UpdateManager::fail(const std::string &message)
 {
     hui::sys::log("[update] error: %s", message.c_str());
+    // The log stream is block-buffered and never flushed on exit, so push the
+    // error line to the volume now — it is the only diagnostic that survives
+    // the app closing, and an update failure is exactly the rare evidence line
+    // that is worth a synchronous write.
+    std::fflush(stdout);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         last_error_ = message;
@@ -527,12 +650,7 @@ void UpdateManager::fail(const std::string &message)
 bool UpdateManager::apply_one(const std::string &staging_root, const std::string &rel,
                               std::string *error)
 {
-    std::string data;
-    if (!hui::save::read_file(staging_root + "/" + rel, &data, kMaxStagedFileBytes))
-    {
-        *error = "cannot read staged " + rel;
-        return false;
-    }
+    const std::string source = staging_root + "/" + rel;
     const std::string target = std::string(kAppRoot) + "/" + rel;
     const std::size_t slash = target.find_last_of('/');
     if (slash != std::string::npos && !mkdir_p(target.substr(0, slash)))
@@ -540,13 +658,7 @@ bool UpdateManager::apply_one(const std::string &staging_root, const std::string
         *error = target + ": " + std::strerror(errno);
         return false;
     }
-    const std::string result = hui::save::write_atomic(target, data);
-    if (!result.empty())
-    {
-        *error = result;
-        return false;
-    }
-    return true;
+    return copy_staged_file(source, target, error);
 }
 
 bool UpdateManager::apply_staged(const std::vector<std::string> &entries, const std::string &top,
@@ -554,8 +666,19 @@ bool UpdateManager::apply_staged(const std::vector<std::string> &entries, const 
 {
     const std::string staging_root =
         top.empty() ? kStagingRoot : std::string(kStagingRoot) + "/" + top;
-    const auto strip = [&top](const std::string &name)
-    { return top.empty() ? name : name.substr(top.size() + 1); };
+    const auto strip = [&top](const std::string &name) -> std::string
+    {
+        if (top.empty())
+            return name;
+        // The archive's own top-directory entry ("PPSA99040_noblequranps5/") is a
+        // manifest line; once its trailing slash is trimmed it equals `top`,
+        // and substr(top.size() + 1) would run past the end -> out_of_range.
+        // The console build is -fno-exceptions, so that throw is an abort.
+        // A top-dir entry maps to the app root (empty relative path).
+        if (name.size() <= top.size())
+            return std::string{};
+        return name.substr(top.size() + 1);
+    };
     auto stopped = [error]()
     {
         *error = "cancelled";
@@ -797,6 +920,16 @@ void UpdateManager::run()
     std::string stale_error;
     if (read_manifest(&previous, &stale_error))
         cleanup_staging(previous.entries);
+    // The manifest lives inside the staging folder, but the kit's write_atomic
+    // does not create parent directories and extraction (which would) runs
+    // below — so the folder has to exist before the manifest is written, or
+    // the very first run fails with ENOENT and never gets off the ground.
+    if (!mkdir_p(kStagingRoot))
+    {
+        std::remove(zip_path.c_str());
+        fail(std::string("cannot create ") + kStagingRoot);
+        return;
+    }
     if (!write_manifest(info.tag_name, top, entries, &error))
     {
         std::remove(zip_path.c_str());

@@ -134,9 +134,9 @@ class ToolTests(unittest.TestCase):
             mock_make = mock_bin / "make"
             mock_make.write_text(
                 "#!/usr/bin/env bash\n"
-                "mkdir -p \"$MOCK_ROOT/dist/PPSA12345_alquran/sce_sys\"\n"
-                "printf package > \"$MOCK_ROOT/dist/PPSA12345_alquran/eboot.bin\"\n"
-                "printf '{\"titleId\":\"PPSA12345\"}' > \"$MOCK_ROOT/dist/PPSA12345_alquran/sce_sys/param.json\"\n",
+                "mkdir -p \"$MOCK_ROOT/dist/PPSA12345_noblequranps5/sce_sys\"\n"
+                "printf package > \"$MOCK_ROOT/dist/PPSA12345_noblequranps5/eboot.bin\"\n"
+                "printf '{\"titleId\":\"PPSA12345\"}' > \"$MOCK_ROOT/dist/PPSA12345_noblequranps5/sce_sys/param.json\"\n",
                 encoding="utf-8",
             )
             mock_make.chmod(0o755)
@@ -157,7 +157,7 @@ class ToolTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("/data/homebrew/PPSA12345_alquran/", result.stdout)
+            self.assertIn("/data/homebrew/PPSA12345_noblequranps5/", result.stdout)
             self.assertIn("Would publish", result.stdout)
             self.assertIn("no network request was sent", result.stdout)
 

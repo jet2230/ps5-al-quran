@@ -491,7 +491,7 @@ deployed via the new zftpd-web upload API — FTP :2120 was down after the reboo
    sandbox teardown that wipes `/download0`), falling back to the sandbox path
    when `/app0` is not writable. The log can then be pulled AFTER the app
    exits — no more "keep the app open" rounds. Pull it with:
-   `POST /api/download/prepare` (form `paths=/data/homebrew/PPSA99040_alquran/dev/app.log`)
+   `POST /api/download/prepare` (form `paths=/data/homebrew/PPSA99040_noblequranps5/dev/app.log`)
    → `GET /api/download?id=<task_id>`.
 2. **Traces**: toggle (start/pause/resume/ignored, with generation),
    `fetched SSSAAA (bytes)` after each transfer, `published SSSAAA` after a

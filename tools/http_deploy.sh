@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
-# Al-Quran - publish dist/<TITLE_ID>_alquran over the console's HTTP file manager.
+# Al-Quran - publish dist/<TITLE_ID>_noblequranps5 over the console's HTTP file manager.
 # Copyright (C) 2026 Al-Quran contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
@@ -24,8 +24,8 @@ import re
 print(re.search(r'"titleId"\s*:\s*"([^"]+)"', text).group(1))
 PY
 )
-source_dir="$root/dist/${title_id}_alquran"
-target="/data/homebrew/${title_id}_alquran"
+source_dir="$root/dist/${title_id}_noblequranps5"
+target="/data/homebrew/${title_id}_noblequranps5"
 
 [[ -d "$source_dir" ]] || { echo "missing app folder: $source_dir (run make app)" >&2; exit 2; }
 

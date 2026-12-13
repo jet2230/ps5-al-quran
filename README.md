@@ -61,7 +61,7 @@ amalgamation are fetched and cached under `.deps/`).
 ```sh
 make init        # apply the title identity to sce_sys/param.json
 make opengl      # build the ps5-opengl SDK link group (once)
-make app         # compile, link, sign, assemble dist/PPSA99040_alquran
+make app         # compile, link, sign, assemble dist/PPSA99040_noblequranps5
 make test-unit   # host-side data-layer tests (GoogleTest)
 ```
 
@@ -76,7 +76,7 @@ The console's PS5 Web File Manager (port 8888) is the deploy route; FTP
 2121 is not part of this setup.
 
 ```sh
-./tools/http_deploy.sh          # publish dist/PPSA99040_alquran to /data/homebrew
+./tools/http_deploy.sh          # publish dist/PPSA99040_noblequranps5 to /data/homebrew
 ./tools/console_ctl.sh launch   # send the launch controller to elfldr :9021
 ./tools/console_ctl.sh close    # close exactly this title
 ```

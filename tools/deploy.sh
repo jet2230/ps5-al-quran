@@ -49,7 +49,7 @@ base_url="ftp://$host:$port/data/homebrew"
 
 if [[ $action == undeploy ]]; then
     printf '==> [undeploy] Title: %s\n' "$title_id"
-    printf '==> [undeploy] Folder: %s/%s_alquran/\n' "$base_url" "$title_id"
+    printf '==> [undeploy] Folder: %s/%s_noblequranps5/\n' "$base_url" "$title_id"
     printf '==> [undeploy] Images: %s/%s.{ffpkg,ffpfsc}\n' "$base_url" "$title_id"
 
     if [[ ${DEPLOY_DRY_RUN:-0} == 1 ]]; then
@@ -113,7 +113,7 @@ with FTP() as ftp:
     ftp.connect(host, int(port), timeout=15)
     ftp.login(user, password)
     # The current folder name, plus the bare title id an older release staged.
-    removed = remove_entry(ftp, join(homebrew_root, f"{title_id}_alquran"))
+    removed = remove_entry(ftp, join(homebrew_root, f"{title_id}_noblequranps5"))
     removed |= remove_entry(ftp, join(homebrew_root, title_id))
     # .ffpfsc: an image left by an earlier release of this project, which shipped one.
     for suffix in ("ffpkg", "ffpfsc"):
@@ -135,7 +135,7 @@ fi
 echo "==> [deploy] Building the app folder"
 make -C "$root" --no-print-directory app
 
-artifact="$root/dist/${title_id}_alquran"
+artifact="$root/dist/${title_id}_noblequranps5"
 [[ -d $artifact ]] || {
     echo "missing deployment folder: $artifact" >&2
     exit 2
@@ -152,7 +152,7 @@ mapfile -d '' files < <(
 )
 files+=("$artifact/eboot.bin" "$artifact/sce_sys/param.json")
 total=${#files[@]}
-printf '==> [deploy] Target: %s/%s_alquran/\n' "$base_url" "$title_id"
+printf '==> [deploy] Target: %s/%s_noblequranps5/\n' "$base_url" "$title_id"
 
 if [[ ${DEPLOY_DRY_RUN:-0} == 1 ]]; then
     echo "==> [deploy] Would publish $total files; eboot.bin and param.json are last"
@@ -257,9 +257,9 @@ with FTP() as ftp:
         if path.is_file() and path not in critical
     ) + critical
     print(f"==> [deploy] Publishing {len(files)} files; eboot.bin and param.json are last")
-    # The console home folder carries the same _alquran suffix as the build
-    # output (commit "Name the app folder PPSA99040_alquran").
-    remote_root = join(homebrew_root, f"{title_id}_alquran")
+    # The console home folder carries the same _noblequranps5 suffix as the build
+    # output (the folder was renamed from PPSA99040_alquran on 2026-12-13).
+    remote_root = join(homebrew_root, f"{title_id}_noblequranps5")
     for index, local in enumerate(files, 1):
         relative = local.relative_to(artifact).as_posix()
         if "\n" in relative or "\r" in relative:

@@ -32,7 +32,7 @@ bool zip_extract(const std::string &zip_path, const std::string &dest_dir, std::
 // listing too, so a list is always an extractable set.
 bool zip_list(const std::string &zip_path, std::vector<std::string> *entries, std::string *error);
 
-// The one top-level folder every entry shares ("PPSA99040_alquran"), or ""
+// The one top-level folder every entry shares ("PPSA99040_noblequranps5"), or ""
 // when the entries sit at the archive root or no single folder covers them
 // all. The store zips carry one top-level folder; a mixed archive yields ""
 // and the caller fails closed.
