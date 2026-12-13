@@ -103,6 +103,7 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(param.stat().st_mode & 0o777, 0o640)
 
     def test_undeploy_dry_run_resolves_only_current_title(self):
+        title_id = json.loads((ROOT / "sce_sys/param.json").read_text(encoding="utf-8"))["titleId"]
         environment = os.environ.copy()
         environment.update(PS5_HOST="192.0.2.1", DEPLOY_DRY_RUN="1")
         result = subprocess.run(
@@ -114,8 +115,8 @@ class ToolTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("/data/homebrew/PPSA99999/", result.stdout)
-        self.assertIn("PPSA99999.{ffpkg,ffpfsc}", result.stdout)
+        self.assertIn(f"/data/homebrew/{title_id}", result.stdout)
+        self.assertIn(f"{title_id}.{{ffpkg,ffpfsc}}", result.stdout)
         self.assertIn("no network request was sent", result.stdout)
 
     def test_deploy_dry_run_uses_mocked_build_and_no_network(self):
@@ -133,8 +134,9 @@ class ToolTests(unittest.TestCase):
             mock_make = mock_bin / "make"
             mock_make.write_text(
                 "#!/usr/bin/env bash\n"
-                "mkdir -p \"$MOCK_ROOT/dist\"\n"
-                "printf package > \"$MOCK_ROOT/dist/PPSA12345.ffpkg\"\n",
+                "mkdir -p \"$MOCK_ROOT/dist/PPSA12345_alquran/sce_sys\"\n"
+                "printf package > \"$MOCK_ROOT/dist/PPSA12345_alquran/eboot.bin\"\n"
+                "printf '{\"titleId\":\"PPSA12345\"}' > \"$MOCK_ROOT/dist/PPSA12345_alquran/sce_sys/param.json\"\n",
                 encoding="utf-8",
             )
             mock_make.chmod(0o755)
@@ -143,7 +145,6 @@ class ToolTests(unittest.TestCase):
             environment.update(
                 PS5_HOST="192.0.2.1",
                 DEPLOY_DRY_RUN="1",
-                DEPLOY_FORMAT="ffpkg",
                 MOCK_ROOT=str(sandbox),
                 PATH=f"{mock_bin}{os.pathsep}{environment['PATH']}",
             )
@@ -156,7 +157,8 @@ class ToolTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("/data/homebrew/PPSA12345.ffpkg", result.stdout)
+            self.assertIn("/data/homebrew/PPSA12345_alquran/", result.stdout)
+            self.assertIn("Would publish", result.stdout)
             self.assertIn("no network request was sent", result.stdout)
 
 
