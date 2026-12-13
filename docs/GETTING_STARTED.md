@@ -53,6 +53,20 @@ image. Pass module names through `PACBREW_PACKAGES`; `make` then downloads and
 links them automatically. Use `make pacbrew-list` to inspect available modules.
 See [PacBrew dependencies](PACBREW.md).
 
+`make app` also prepares the ps5-opengl SDK. Unless `PS5_OPENGL_PREFIX` points
+at a prebuilt tree, the build compiles the pinned source under `.deps/`, which
+needs tools beyond the base list:
+
+```bash
+sudo apt install cmake ninja-build bison flex glslang-tools
+python3 -m pip install pyyaml mako meson packaging setuptools
+```
+
+meson comes from pip because mesa 26.2 requires meson >= 1.4.0 while Ubuntu
+24.04's apt meson is 1.3.2. Python 3.13 dropped distutils, so mesa's configure
+also wants `packaging`/`setuptools`; `pyyaml` and `mako` drive the SDK's
+generator scripts. The GitHub Actions build provisions exactly this set.
+
 ## 3. Install optional packaging prerequisites
 
 The normal folder build needs no managed runtime or external host project.
@@ -184,7 +198,9 @@ Only `make` is required for a normal folder build. `make test` runs the C++
 GoogleTest and host tooling integration suites; use `make test-unit` or
 `make test-integration` to run one layer. The normal build fetches missing native
 dependencies, generates and verifies `runtime/libc.prx`, and builds the root
-application. Linting remains an explicit development check. See
+application. Linting remains an explicit development check; the CI lint gate
+runs with `LINT_SKIP_TIDY=1` because clang-tidy is the slow part, so run
+`make tidy` locally for the full static-analysis pass. See
 [Testing](TESTING.md) for test boundaries and PS5 validation practices.
 
 Windows PowerShell remains supported:
