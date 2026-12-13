@@ -39,6 +39,7 @@ platform/ps5/pad.hpp
 platform/ps5/system.cpp
 platform/ps5/system.hpp
 runtime/app_heap.c
+ui/components/action_glyph.hpp
 ui/components/badge.cpp
 ui/components/badge.hpp
 ui/components/banner.cpp
@@ -62,6 +63,8 @@ ui/components/grid.cpp
 ui/components/grid.hpp
 ui/components/jump_bar.cpp
 ui/components/jump_bar.hpp
+ui/components/keyboard.cpp
+ui/components/keyboard.hpp
 ui/components/list.cpp
 ui/components/list.hpp
 ui/components/loading_screen.cpp

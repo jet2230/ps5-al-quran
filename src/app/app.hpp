@@ -14,14 +14,18 @@
 #include "gfx/draw_list.hpp"
 #include "gfx/renderer.hpp"
 #include "quran/db.hpp"
+#include "quran/search.hpp"
 #include "quran/user_store.hpp"
 #include "ui/components/component.hpp"
+#include "ui/components/keyboard.hpp"
 #include "ui/components/list.hpp"
+#include "ui/components/search_field.hpp"
 #include "ui/feedback.hpp"
 #include "ui/fonts.hpp"
 #include "ui/theme.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -60,6 +64,7 @@ class App
         kJuz,
         kBookmarks,
         kReading,
+        kSearch,
         kSettings,
     };
 
@@ -71,6 +76,8 @@ class App
     void show_settings();
     void enter_reading(int sura, int aya);
     void leave_reading();
+    void show_search();
+    void close_search();
     void toggle_theme();
 
     // ---- list contents ----
@@ -98,10 +105,33 @@ class App
     QuranDb db_;
     UserStore store_;
     ReadingView reading_;
-    // Rate limiter for the frame-stall watchdog in update().
-    std::chrono::steady_clock::time_point last_stall_log_{};
     std::unique_ptr<UthmaniText> uthmani_;
     std::unique_ptr<RecitationPlayer> recitation_;
+    // Triangle hold detection on the reading screen: tap pauses/resumes,
+    // a hold of kTriangleHoldSeconds or more restarts the verse. The hold
+    // accumulates per frame while the button is down; the restart latches
+    // once per press so one long hold fires a single restart.
+    float triangle_hold_ = 0.0f;
+    bool triangle_down_ = false;
+    bool triangle_restart_fired_ = false;
+    // Frame-stall watchdog: measures the REAL frame time between update()
+    // calls — the dt that arrives is clamped to 50 ms in the main loop, so
+    // a dt-based check can never fire. The cooldown rate-limits the log so
+    // the next stall is attributable from app.log.
+    std::int64_t last_frame_us_ = 0;
+    float stall_log_cooldown_ = 0.0f;
+    // Search (R3 from the reading screen): the kit's standard SearchField +
+    // Keyboard — the search form players already know, with its own shortcuts.
+    // The provider runs QuranSearch over the whole Mushaf and keeps its
+    // priority order as the suggestion order: chapters, juz, pages and verses
+    // by number first, then names, then the verses' own text. Cross on the
+    // field hands the focus to the keyboard; Done or Circle gives it back;
+    // Cross on a suggestion opens that verse.
+    QuranSearch search_{&db_};
+    std::vector<SearchHit> search_hits_;
+    hui::ui::SearchField search_field_;
+    hui::ui::Keyboard search_keyboard_;
+    bool search_typing_ = false;
     const hui::ui::Fonts *fonts_ = nullptr;
 
     hui::ui::ListView home_;

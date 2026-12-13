@@ -37,7 +37,8 @@ struct ReadingResult
     bool theme_toggle = false;     // Options: dark <-> light
     bool bookmark_changed = false; // Square touched the current verse
     bool bookmark_on = false;      // ... and its new state
-    bool position_changed = false; // the current verse moved; save it
+    bool position_changed = false; // the current verse moved; audio follows
+    bool save_position = false;    // every tenth step: the owner persists it
 };
 
 // One laid-out verse: its lines, where the block starts and how tall it is.
@@ -80,6 +81,10 @@ class ReadingView
     void open(int sura, int aya);
     // Opens the first verse of a juz (its validated starting position).
     void open_juz(int juz);
+    // Moves the highlight to an explicit verse without open()'s scroll
+    // reset: the recitation's auto-advance uses it so the Mushaf follows
+    // the audio, gliding the new verse into view as navigation does.
+    void follow(int sura, int aya);
     // Remembers where the reader was, for the next launch.
     void persist(UserStore &store) const;
 
@@ -95,7 +100,7 @@ class ReadingView
         bookmarked_ = value;
     }
 
-    ReadingResult handle(const hui::InputFrame &input);
+    ReadingResult handle(const hui::InputFrame &input, float dt);
     void update(float dt);
     void draw(hui::ui::Canvas &canvas);
 
@@ -144,6 +149,20 @@ class ReadingView
     // Analog scroll velocity from the left stick and a held D-pad, applied
     // per frame in update() so the page glides instead of stepping.
     float stick_velocity_ = 0.0f;
+    // Verse glide: a held R2/L2 repeats the verse step, the rate scaling
+    // with trigger pressure; the right stick glides the same way, its
+    // deflection setting the rate (down = next, up = prev). The timers
+    // accumulate in handle(), the only place that steps verses.
+    float glide_hold_t_ = 0.0f;
+    float glide_next_step_ = 0.0f;
+    int glide_hold_dir_ = 0;
+    float stick_glide_t_ = 0.0f;
+    float stick_glide_next_ = 0.0f;
+    // Glide heartbeat: accumulates during a sustained glide episode and
+    // logs the live state once per two seconds (handle()), so the next
+    // "stuck scrolling" report is attributable from app.log.
+    float glide_log_t_ = 0.0f;
+    int stick_glide_dir_ = 0;
     int steps_since_save_ = 0;
     // What the cached layout was built for; any change rebuilds it.
     std::string cache_signature_;

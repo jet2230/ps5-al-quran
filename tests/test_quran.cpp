@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "quran/db.hpp"
+#include "quran/search.hpp"
 #include "quran/user_store.hpp"
 #include "app/recitation.hpp"
 
@@ -259,6 +260,72 @@ TEST(RecitationUrl, NamesFilesTheWayEveryayahDoes)
     EXPECT_EQ(alquran::recitation_url(114, 6),
               "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/114006.mp3");
     EXPECT_EQ(alquran::recitation_file_name(9, 4), "009004.mp3");
+}
+
+// ---- search ----
+
+TEST_F(QuranDbTest, NumericQueryListsChapterJuzPageVerseInOrder)
+{
+    alquran::QuranSearch search(&g_db);
+    const auto hits = search.run("18", 50);
+    ASSERT_GE(hits.size(), 4u);
+    EXPECT_EQ(hits[0].kind, alquran::SearchKind::Chapter);
+    EXPECT_EQ(hits[0].sura, 18);
+    EXPECT_EQ(hits[0].aya, 1);
+    EXPECT_EQ(hits[1].kind, alquran::SearchKind::Juz);
+    const alquran::JuzStart *juz18 = g_db.juz(18);
+    ASSERT_NE(juz18, nullptr);
+    EXPECT_EQ(hits[1].sura, juz18->sura);
+    EXPECT_EQ(hits[1].aya, juz18->aya);
+    EXPECT_EQ(hits[2].kind, alquran::SearchKind::Page);
+    const auto page18 = g_db.page_ayahs(18);
+    ASSERT_FALSE(page18.empty());
+    EXPECT_EQ(hits[2].sura, page18.front().sura);
+    EXPECT_EQ(hits[2].aya, page18.front().aya);
+    EXPECT_EQ(hits[3].kind, alquran::SearchKind::Ayah);
+    const alquran::AyahInfo *ayah18 = g_db.ayah_at_global(18);
+    ASSERT_NE(ayah18, nullptr);
+    EXPECT_EQ(hits[3].sura, ayah18->sura);
+    EXPECT_EQ(hits[3].aya, ayah18->aya);
+}
+
+TEST_F(QuranDbTest, DirectVerseReferenceIsExact)
+{
+    alquran::QuranSearch search(&g_db);
+    const auto hits = search.run("2:172", 10);
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits[0].kind, alquran::SearchKind::VerseRef);
+    EXPECT_EQ(hits[0].sura, 2);
+    EXPECT_EQ(hits[0].aya, 172);
+}
+
+TEST_F(QuranDbTest, BlankAndOutOfRangeQueriesFindNothing)
+{
+    alquran::QuranSearch search(&g_db);
+    EXPECT_TRUE(search.run("", 50).empty());
+    EXPECT_TRUE(search.run("   ", 50).empty());
+    EXPECT_TRUE(search.run("999999", 50).empty());
+}
+
+TEST_F(QuranDbTest, NameAndTextQueries)
+{
+    alquran::QuranSearch search(&g_db);
+    // A fragment of the first verse's own Arabic must find at least itself.
+    const std::string fragment = g_db.ayahs().front().arabic.substr(0, 6);
+    EXPECT_FALSE(search.run(fragment, 50).empty());
+    // An English chapter-name fragment finds its chapter by name.
+    const std::string name_fragment = g_db.surahs()[1].name_en.substr(0, 5);
+    const auto name_hits = search.run(name_fragment, 50);
+    EXPECT_TRUE(std::any_of(name_hits.begin(), name_hits.end(),
+                            [](const alquran::SearchHit &hit) {
+                                return hit.kind == alquran::SearchKind::Name && hit.sura == 2;
+                            }));
+    // The Arabic chapter name finds the chapter by name too.
+    const auto ar_hits = search.run(g_db.surahs().front().name_ar, 20);
+    EXPECT_TRUE(std::any_of(ar_hits.begin(), ar_hits.end(),
+                            [](const alquran::SearchHit &hit) {
+                                return hit.kind == alquran::SearchKind::Name && hit.sura == 1;
+                            }));
 }
 
 int main(int argc, char **argv)

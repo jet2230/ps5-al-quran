@@ -20,6 +20,9 @@ namespace
 {
 
 constexpr float kSafeMargin = 96.0f;
+// A triangle press shorter than this is a tap (pause/resume); at or above
+// it the hold restarts the current verse from its top.
+constexpr float kTriangleHoldSeconds = 0.6f;
 
 std::string to_text(int value)
 {
@@ -95,6 +98,27 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     settings_.set_bounds({kSafeMargin, 260.0f, 820.0f, 560.0f});
     home_.set_bounds({kSafeMargin, 320.0f, 820.0f, 620.0f});
 
+    // Search: the kit's standard form. The provider runs the Quran-wide
+    // search and keeps its priority order (chapter, juz, page, verse, name,
+    // text) as the suggestion order; each suggestion carries the hit's index
+    // so opening it jumps the Mushaf. The keyboard is the one players know.
+    search_field_.style.max_rows = 6;
+    search_field_.set_placeholder("Search chapters, juz, pages, verses, names or text…");
+    search_field_.set_bounds({kSafeMargin, 232.0f, 1180.0f, search_field_.preferred_height()});
+    search_field_.provider =
+        [this](std::string_view query, std::vector<hui::ui::Suggestion> &out) {
+            search_hits_ = search_.run(std::string(query), 200);
+            out.reserve(search_hits_.size());
+            for (std::size_t i = 0; i < search_hits_.size(); ++i)
+                out.push_back({search_hits_[i].title, search_hits_[i].subtitle,
+                               static_cast<int>(i)});
+        };
+    search_keyboard_.style.bindings = hui::ui::KeyboardBindings::standard();
+    search_keyboard_.style.max_length = 64;
+    search_keyboard_.set_bounds({430.0f, 626.0f, 1060.0f, 414.0f});
+    search_keyboard_.on_text = [this](std::string_view utf8) { search_field_.insert(utf8); };
+    search_keyboard_.on_backspace = [this] { search_field_.backspace(); };
+
     rebuild_home();
     rebuild_surahs();
     rebuild_juzs();
@@ -135,6 +159,8 @@ void App::apply_settings()
     reading_.set_settings(reading_settings_);
     for (hui::ui::ListView *list : {&home_, &surahs_, &juz_, &bookmarks_, &settings_})
         list->style.theme = theme_;
+    search_field_.style.theme = theme_;
+    search_keyboard_.style.theme = theme_;
 }
 
 hui::ui::Theme App::pick_theme(bool dark)
@@ -307,11 +333,18 @@ void App::show_settings()
 
 void App::enter_reading(int sura, int aya)
 {
+    // The button may still be physically held from the previous screen;
+    // the hold state belongs to one press on this screen only.
+    triangle_down_ = false;
+    triangle_hold_ = 0.0f;
+    triangle_restart_fired_ = false;
     reading_.open(sura, aya);
     reading_.set_bookmarked(store_.is_bookmarked(sura, aya));
     store_.record_history(sura, aya);
     prefetch_after(sura, aya);
-    return_screen_ = screen_;
+    // Jumping out of the search lands back on the Mushaf's own return
+    // point, never on the search itself.
+    return_screen_ = screen_ == Screen::kSearch ? Screen::kReading : screen_;
     screen_ = Screen::kReading;
 }
 
@@ -339,6 +372,23 @@ void App::leave_reading()
         show_home();
         return;
     }
+}
+
+void App::show_search()
+{
+    screen_ = Screen::kSearch;
+    search_typing_ = false;
+    search_field_.clear();
+    search_field_.set_active(true);
+    search_keyboard_.set_active(false);
+}
+
+void App::close_search()
+{
+    // The search is only opened from the Mushaf; it always closes back
+    // onto it, recitation and all.
+    screen_ = Screen::kReading;
+    search_typing_ = false;
 }
 
 void App::toggle_theme()
@@ -494,9 +544,9 @@ void App::rebuild_settings()
     items.push_back(row("Translation text", "The size of the English",
                         translation_size_label(reading_settings_.translation_size), 3));
     items.push_back(row("About",
-                        "Al-Quran v1.0  ·  Tanzil Uthmani text  ·  recitation by "
-                        "Yasser Ad-Dussary",
-                        "", 4));
+                        "by Zahir Ali  ·  jet2230@gmail.com  ·  Tanzil text  ·  Yasser "
+                        "Ad-Dussary",
+                        "v1.0", 4));
     settings_.set_items(items);
 }
 
@@ -507,16 +557,25 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     using hui::Action;
     using hui::InputFrame;
 
-    // Frame-stall watchdog: rate-limited evidence for "scrolling went jerky"
-    // reports. At a 60 FPS target a 150 ms frame drops ~9 frames; logging it
-    // (at most once per 2 s) turns a feel-report into a timestamped fact.
-    if (dt > 0.15f &&
-        std::chrono::steady_clock::now() - last_stall_log_ >= std::chrono::seconds(2))
+    // Frame-stall watchdog: measures the REAL frame time here, because the
+    // dt that arrives is clamped to 50 ms in the main loop (animation
+    // stability) — the old dt-based check could therefore never fire and
+    // logged nothing through a minutes-long freeze (observed 2026-12-13).
+    // One line per two seconds at most, with screen and reading position.
+    const std::int64_t now_us = hui::sys::monotonic_us();
+    if (last_frame_us_ != 0)
     {
-        last_stall_log_ = std::chrono::steady_clock::now();
-        hui::sys::log("[frame] stall dt=%.0f ms screen=%d", dt * 1000.0f,
-                      static_cast<int>(screen_));
+        const float real_dt = static_cast<float>(now_us - last_frame_us_) / 1e6f;
+        stall_log_cooldown_ = std::max(0.0f, stall_log_cooldown_ - real_dt);
+        if (real_dt > 0.15f && stall_log_cooldown_ <= 0.0f)
+        {
+            stall_log_cooldown_ = 2.0f;
+            hui::sys::log("[app] frame stall: dt=%.0f ms screen=%d reading=%d:%d",
+                          real_dt * 1000.0f, static_cast<int>(screen_), reading_.sura(),
+                          reading_.aya());
+        }
     }
+    last_frame_us_ = now_us;
 
     switch (screen_)
     {
@@ -652,23 +711,54 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
     case Screen::kReading:
     {
+        if (input.is_pressed(Action::r3))
+        {
+            show_search();
+            feedback.play(hui::audio::Cue::open);
+        }
         if (input.is_pressed(Action::west))
         {
             const bool on = store_.toggle_bookmark(reading_.sura(), reading_.aya());
             reading_.set_bookmarked(on);
             feedback.play(on ? hui::audio::Cue::favorite_on : hui::audio::Cue::favorite_off);
         }
-        if (recitation_ != nullptr && input.is_pressed(Action::north))
+        // Triangle: tap pauses/resumes; holding restarts the current verse
+        // from the top. The tap fires on release so a hold is never also
+        // read as a pause, and the restart latches once per press.
+        if (recitation_ != nullptr)
         {
-            recitation_->toggle(reading_.sura(), reading_.aya());
-            feedback.play(hui::audio::Cue::toggle);
+            const bool north_held = input.is_held(Action::north);
+            if (input.is_pressed(Action::north))
+            {
+                triangle_down_ = true;
+                triangle_hold_ = 0.0f;
+                triangle_restart_fired_ = false;
+            }
+            if (north_held)
+                triangle_hold_ += dt;
+            if (north_held && !triangle_restart_fired_ && triangle_hold_ >= kTriangleHoldSeconds &&
+                recitation_->state() != RecitationPlayer::State::kIdle)
+            {
+                triangle_restart_fired_ = true;
+                recitation_->restart();
+                feedback.play(hui::audio::Cue::toggle);
+            }
+            if (!north_held && triangle_down_)
+            {
+                triangle_down_ = false;
+                if (!triangle_restart_fired_)
+                {
+                    recitation_->toggle(reading_.sura(), reading_.aya());
+                    feedback.play(hui::audio::Cue::toggle);
+                }
+            }
         }
         if (recitation_ != nullptr && input.is_pressed(Action::confirm))
         {
             recitation_->cycle_repeat();
             feedback.play(hui::audio::Cue::toggle);
         }
-        const ReadingResult result = reading_.handle(input);
+        const ReadingResult result = reading_.handle(input, dt);
         if (result.bookmark_changed)
             reading_.set_bookmarked(result.bookmark_on);
         if (result.theme_toggle)
@@ -678,13 +768,33 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         }
         if (result.position_changed)
         {
-            reading_.persist(store_);
+            // The view flags a save at most every ten verses: persisting on
+            // every glide step put an fsync-bound SQLite insert on the UI
+            // thread ten times a second and stalled the whole screen during
+            // fast scrolling (observed 2026-12-13). Leaving the screen
+            // persists whatever the glide did not reach.
+            if (result.save_position)
+                reading_.persist(store_);
             reading_.set_bookmarked(store_.is_bookmarked(reading_.sura(), reading_.aya()));
-            // A running recitation follows the reader across verses.
-            if (recitation_ != nullptr && recitation_->state() != RecitationPlayer::State::kIdle)
+            // A running recitation follows the reader across verses; a
+            // paused or stopped one stays silent — navigating must not
+            // start audio the reader did not ask for. Navigating while
+            // paused stops the player outright, so the next triangle
+            // press starts the highlighted verse fresh instead of
+            // resuming the one that was paused.
+            if (recitation_ != nullptr)
             {
-                recitation_->play(reading_.sura(), reading_.aya());
-                prefetch_after(reading_.sura(), reading_.aya());
+                const RecitationPlayer::State state = recitation_->state();
+                if (state == RecitationPlayer::State::kPlaying ||
+                    state == RecitationPlayer::State::kLoading)
+                {
+                    recitation_->play(reading_.sura(), reading_.aya());
+                    prefetch_after(reading_.sura(), reading_.aya());
+                }
+                else if (state == RecitationPlayer::State::kPaused)
+                {
+                    recitation_->stop();
+                }
             }
         }
         if (result.back)
@@ -697,12 +807,72 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             recitation_->update(dt);
         break;
     }
+    case Screen::kSearch:
+    {
+        // The recitation keeps running while the reader searches; only
+        // opening a result moves the Mushaf.
+        if (recitation_ != nullptr)
+            recitation_->update(dt);
+        // R3 always closes the search, typing or not.
+        if (input.is_pressed(Action::r3))
+        {
+            close_search();
+            feedback.play(hui::audio::Cue::back);
+            break;
+        }
+        if (search_typing_)
+        {
+            // The keyboard has the focus: it types into the field, and the
+            // Done key or Circle hands the focus back to it.
+            const hui::ui::Event event = search_keyboard_.handle(input, feedback);
+            if (event == hui::ui::Event::activated || event == hui::ui::Event::cancelled)
+                search_typing_ = false;
+        }
+        else
+        {
+            if (input.is_pressed(Action::back))
+            {
+                close_search();
+                feedback.play(hui::audio::Cue::back);
+                break;
+            }
+            const hui::ui::Event event = search_field_.handle(input, feedback);
+            if (event == hui::ui::Event::cancelled)
+            {
+                close_search();
+                feedback.play(hui::audio::Cue::back);
+                break;
+            }
+            if (event == hui::ui::Event::activated)
+            {
+                if (search_field_.has_pick())
+                {
+                    const SearchHit &hit =
+                        search_hits_[static_cast<std::size_t>(search_field_.picked().tag)];
+                    enter_reading(hit.sura, hit.aya);
+                    feedback.play(hui::audio::Cue::open);
+                }
+                else
+                {
+                    // Cross on the field: the keyboard takes the focus and
+                    // types into it (the field keeps its caret meanwhile).
+                    search_typing_ = true;
+                    search_keyboard_.enter();
+                }
+            }
+        }
+        search_field_.set_active(!search_typing_);
+        search_keyboard_.set_active(search_typing_);
+        search_field_.update(dt);
+        search_keyboard_.update(dt);
+        break;
+    }
     }
 
     // Options on any list screen opens the settings; on the reading screen
     // the reading view itself handled it as a theme switch.
     if (screen_ != Screen::kReading && screen_ != Screen::kSettings &&
-        input.is_pressed(Action::menu))
+        screen_ != Screen::kSearch && input.is_pressed(Action::menu))
     {
         show_settings();
         feedback.play(hui::audio::Cue::open);
@@ -790,6 +960,23 @@ void App::draw(hui::ui::Canvas &canvas, float time)
                           palette_.text_muted);
         }
         break;
+    case Screen::kSearch:
+    {
+        hui::ui::text(list, fonts_->semibold, "Search", kSafeMargin, 150.0f, 44.0f, palette_.text);
+        hui::ui::text(list, fonts_->regular,
+                      search_typing_
+                          ? "D-pad moves  ·  Cross types  ·  Square deletes  ·  L2 shift  ·  "
+                            "R2 symbols  ·  Done or Circle goes back"
+                          : "Chapters  ·  juz  ·  pages  ·  verses  ·  names  ·  text"
+                            "        Cross opens a result  ·  Circle goes back",
+                      kSafeMargin, 196.0f, 20.0f, palette_.text_muted);
+        // The standard search form: the field with its priority-ordered
+        // suggestions, and the kit's keyboard while typing.
+        search_field_.draw(canvas);
+        if (search_typing_)
+            search_keyboard_.draw(canvas);
+        break;
+    }
     }
 }
 
@@ -839,6 +1026,13 @@ void App::advance_recitation(int surah, int ayah)
     }
     recitation_->play(next_s, next_a);
     prefetch_after(next_s, next_a);
+    // The Mushaf follows the recitation: the highlight and scroll land on
+    // the verse that is now playing, as manual navigation moves them. (The
+    // reverse wiring existed — a running recitation follows the reader —
+    // but an auto-advance left the glow on the finished verse.)
+    reading_.follow(next_s, next_a);
+    reading_.set_bookmarked(store_.is_bookmarked(next_s, next_a));
+    reading_.persist(store_);
 }
 
 void App::prefetch_after(int surah, int ayah)

@@ -359,7 +359,7 @@ void RecitationPlayer::prefetch(int surah, int ayah)
 
 void RecitationPlayer::toggle(int surah, int ayah)
 {
-    bool stopped = false;
+    bool clear_ring = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         switch (state_)
@@ -375,19 +375,28 @@ void RecitationPlayer::toggle(int surah, int ayah)
                           static_cast<unsigned long long>(generation_));
             break;
         case State::kPlaying:
+            // Tap pauses: the decode loop freezes on kPaused and the ring
+            // is cleared so the pause lands at once; resume continues the
+            // verse where it stopped (the decoder keeps its file position).
+            state_ = State::kPaused;
+            clear_ring = true;
+            hui::sys::log("[recitation] toggle %d:%d -> pause", surah, ayah);
+            break;
         case State::kPaused:
+            state_ = State::kPlaying;
+            hui::sys::log("[recitation] toggle %d:%d -> resume", surah, ayah);
+            break;
         case State::kLoading:
-            // The triangle is a stop, not a pause: the reader asked for
-            // silence. (2026-12-13: "no way of stopping the audio" — the old
-            // code paused while playing and ignored the press entirely while
-            // loading, so a stop during a slow fetch never landed.)
+            // A press while loading cancels the fetch — the escape hatch
+            // the pause-only mapping needs: presses during a slow fetch
+            // used to be ignored entirely ("no way of stopping the audio").
             stop_locked();
-            stopped = true;
-            hui::sys::log("[recitation] toggle %d:%d -> stop", surah, ayah);
+            clear_ring = true;
+            hui::sys::log("[recitation] toggle %d:%d -> stop (loading)", surah, ayah);
             break;
         }
     }
-    if (stopped)
+    if (clear_ring)
         ring_.drain();
 }
 
@@ -398,6 +407,27 @@ void RecitationPlayer::stop()
         stop_locked();
     }
     ring_.drain();
+}
+
+void RecitationPlayer::restart()
+{
+    int surah = 0;
+    int ayah = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (target_.surah == 0)
+            return; // nothing loaded; the tap path starts a verse instead
+        surah = target_.surah;
+        ayah = target_.ayah;
+    }
+    // A fresh generation for the same verse: the decode loop abandons the
+    // old session and reopens the file from the top. The ring is cleared
+    // so the audio already heard does not bleed into the restart; a decode
+    // straggler from the old generation may slip in before it notices the
+    // bump, but that is at most one packet (~26 ms) of the same verse.
+    play(surah, ayah);
+    ring_.drain();
+    hui::sys::log("[recitation] restart %d:%d", surah, ayah);
 }
 
 void RecitationPlayer::stop_locked()

@@ -74,7 +74,14 @@ bool UserStore::open(const std::string &path, std::string *error)
         "CREATE TABLE IF NOT EXISTS bookmarks (sura INTEGER NOT NULL, aya INTEGER NOT NULL,"
         " saved INTEGER NOT NULL, PRIMARY KEY (sura, aya));"
         "CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " sura INTEGER NOT NULL, aya INTEGER NOT NULL, seen INTEGER NOT NULL);");
+        " sura INTEGER NOT NULL, aya INTEGER NOT NULL, seen INTEGER NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_history_seen ON history (seen);");
+    // Verse navigation writes constantly; the SQLite defaults (rollback
+    // journal, synchronous=FULL) fsync per insert, and on the sandbox
+    // filesystem that stalled the UI thread during fast scrolling. WAL +
+    // NORMAL drop the per-commit flushes; a filesystem that cannot do WAL
+    // simply keeps the rollback journal (journal_mode reports what it got).
+    run(db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
     Stmt counter;
     if (counter.prepare(db_, "SELECT COALESCE(MAX(saved), 0) + 1 FROM bookmarks"))
     {

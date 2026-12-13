@@ -86,6 +86,9 @@ class RecitationPlayer
 
     void play(int surah, int ayah);
     void toggle(int surah, int ayah);
+    // Restarts the verse that is loaded, from its beginning (the reader's
+    // hold on the triangle). A no-op when nothing is loaded.
+    void restart();
     void stop();
     void cycle_repeat();
 

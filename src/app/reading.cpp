@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "app/reading.hpp"
+#include "platform/ps5/system.hpp"
 
 #include "ui/glyphs.hpp"
 
@@ -19,6 +20,18 @@ namespace
 
 constexpr float kSafeMargin = 96.0f;
 constexpr int kTotalAyahs = 6236;
+// Verse-glide rates: a held trigger repeats after a short initial delay,
+// and the interval between steps shrinks from kGlideIntervalMax (lightest
+// touch) to kGlideIntervalMin (full pull). The right stick steps at once on
+// a fresh deflection and then repeats on the same scaled interval.
+constexpr float kGlideInitialDelay = 0.40f;
+constexpr float kGlideIntervalMax = 0.36f;
+constexpr float kGlideIntervalMin = 0.10f;
+float glide_interval(float amount)
+{
+    return kGlideIntervalMax - (kGlideIntervalMax - kGlideIntervalMin) *
+                                   std::clamp(amount, 0.0f, 1.0f);
+}
 // Pixels per second at full stick deflection: a whole page in a few seconds.
 constexpr float kStickSpeed = 1050.0f;
 
@@ -71,6 +84,28 @@ void ReadingView::open_juz(int juz)
         open(ayah->sura, ayah->aya);
 }
 
+void ReadingView::follow(int sura, int aya)
+{
+    if (db_ == nullptr)
+        return;
+    const SurahInfo *info = db_->surah(sura);
+    if (info == nullptr)
+        return;
+    const int target = std::clamp(aya, 1, info->ayah_count);
+    if (sura == sura_ && target == aya_)
+        return;
+    const bool crossed = sura != sura_;
+    sura_ = info->index;
+    aya_ = target;
+    steps_since_save_ = 0;
+    if (crossed)
+    {
+        rebuild_blocks();
+        scroll_ = 0.0f;
+    }
+    ensure_current_visible();
+}
+
 void ReadingView::persist(UserStore &store) const
 {
     store.set_last_position(sura_, aya_);
@@ -99,13 +134,99 @@ bool ReadingView::is_bookmarked() const
     return bookmarked_;
 }
 
-ReadingResult ReadingView::handle(const hui::InputFrame &input)
+ReadingResult ReadingView::handle(const hui::InputFrame &input, float dt)
 {
     ReadingResult result;
+    bool glided = false; // a repeat step landed this frame (not a tap)
+    // Verse glide: a tap steps one verse; holding R2/L2 keeps stepping, the
+    // repeat rate scaling with trigger pressure. The right stick glides the
+    // same way — its first step lands at once on a fresh deflection and then
+    // repeats, the depth setting the rate (down = next, up = prev).
+    const bool r2_held = input.is_held(hui::Action::jump_next);
+    const bool l2_held = input.is_held(hui::Action::jump_prev);
     if (input.is_pressed(hui::Action::jump_next))
         step_ayah(+1, result);
     else if (input.is_pressed(hui::Action::jump_prev))
         step_ayah(-1, result);
+    if (r2_held && !l2_held)
+    {
+        if (glide_hold_dir_ != +1)
+        {
+            glide_hold_dir_ = +1;
+            glide_hold_t_ = 0.0f;
+            glide_next_step_ = kGlideInitialDelay;
+        }
+        glide_hold_t_ += dt;
+        if (glide_hold_t_ >= glide_next_step_)
+        {
+            step_ayah(+1, result);
+            glided = true;
+            glide_next_step_ = glide_hold_t_ + glide_interval(input.trigger_r);
+        }
+    }
+    else if (l2_held && !r2_held)
+    {
+        if (glide_hold_dir_ != -1)
+        {
+            glide_hold_dir_ = -1;
+            glide_hold_t_ = 0.0f;
+            glide_next_step_ = kGlideInitialDelay;
+        }
+        glide_hold_t_ += dt;
+        if (glide_hold_t_ >= glide_next_step_)
+        {
+            step_ayah(-1, result);
+            glided = true;
+            glide_next_step_ = glide_hold_t_ + glide_interval(input.trigger_l);
+        }
+    }
+    else
+    {
+        glide_hold_dir_ = 0;
+    }
+    const float stick2_y = input.stick2_y; // deadzoned; down is positive
+    if (std::fabs(stick2_y) > 0.05f)
+    {
+        const int dir = stick2_y > 0.0f ? +1 : -1;
+        if (stick_glide_dir_ != dir)
+        {
+            stick_glide_dir_ = dir;
+            stick_glide_t_ = 0.0f;
+            stick_glide_next_ = 0.0f; // the first step lands at once
+        }
+        stick_glide_t_ += dt;
+        if (stick_glide_t_ >= stick_glide_next_)
+        {
+            step_ayah(dir, result);
+            glided = true;
+            stick_glide_next_ = stick_glide_t_ + glide_interval(std::fabs(stick2_y));
+        }
+    }
+    else
+    {
+        stick_glide_dir_ = 0;
+        stick_glide_t_ = 0.0f;
+        stick_glide_next_ = 0.0f;
+    }
+    // Glide heartbeat: during a sustained glide episode, one line per two
+    // seconds with the live state. The next "stuck scrolling" report then
+    // reads from the log: steps continuing while the picture stays frozen
+    // is a view bug; the log going quiet while a button is held means the
+    // input never arrived.
+    if (glided)
+    {
+        glide_log_t_ += dt;
+        if (glide_log_t_ >= 2.0f)
+        {
+            glide_log_t_ = 0.0f;
+            hui::sys::log("[reading] glide %d:%d scroll=%.0f target=%.0f blocks=%zu", sura_,
+                          aya_, scroll_, scroll_target_, blocks_.size());
+        }
+    }
+    else
+    {
+        glide_log_t_ = 0.0f;
+    }
     if (input.is_pressed(hui::Action::page_next))
         change_surah(+1, result);
     else if (input.is_pressed(hui::Action::page_prev))
@@ -177,7 +298,11 @@ void ReadingView::step_ayah(int direction, ReadingResult &result)
     if (++steps_since_save_ >= 10)
     {
         steps_since_save_ = 0;
-        result.position_changed = true; // the owner saves at most every ten verses
+        // Fast gliding steps up to ten verses a second; persisting on every
+        // step put an fsync-bound insert on the UI thread each time and
+        // froze the screen (observed 2026-12-13). The owner saves at most
+        // every ten verses and persists again when the reader leaves.
+        result.save_position = true;
     }
 }
 
@@ -195,6 +320,7 @@ void ReadingView::change_surah(int direction, ReadingResult &result)
     scroll_ = 0.0f;
     scroll_target_ = 0.0f;
     result.position_changed = true;
+    result.save_position = true; // a deliberate surah change is worth one insert
 }
 
 void ReadingView::scroll_by(float pixels)
@@ -386,40 +512,58 @@ void ReadingView::draw(hui::ui::Canvas &canvas)
 void ReadingView::draw_legend(const hui::ui::Canvas &canvas) const
 {
     hui::gfx::DrawList &list = canvas.list;
-    const float x = 1664.0f;
-    const float glyph_size = 26.0f;
-    const float row_gap = 64.0f;
-    const float first_row = 320.0f;
+    const float x = 1664.0f;         // glyph left edge
+    const float label_x = x + 52.0f; // one aligned column for every label
+    const float glyph_size = 27.0f;
+    const float row_gap = 54.0f;
+    const float first_row = 318.0f;
 
     hui::ui::text(list, fonts_->semibold, "CONTROLS", x, 268.0f, 19.0f, palette_.text_muted);
-    list.line(x, 284.0f, x + 208.0f, 284.0f, 1.2f, palette_.rule);
+    list.line(x, 286.0f, x + 200.0f, 286.0f, 1.2f, palette_.rule);
 
+    // Coloured DualSense faces on a theme-matched cap, so the legend reads as
+    // the controller it describes. Ordered the way a reader reaches for them:
+    // playback, then surah, then ayah, then scroll, then the screen controls.
+    const hui::ui::GlyphStyle style =
+        palette_.dark ? hui::ui::GlyphStyle::dark() : hui::ui::GlyphStyle::light();
     struct Row
     {
         hui::ui::Button button;
         const char *label;
+        const char *sub = nullptr; // a quieter gesture hint under the label
     };
     static const Row kRows[] = {
-        {hui::ui::Button::circle, "Back"},
-        {hui::ui::Button::square, "Bookmark"},
-        {hui::ui::Button::triangle, "Recite"},
+        {hui::ui::Button::triangle, "Play / Pause", "Hold to restart"},
         {hui::ui::Button::cross, "Repeat mode"},
-        {hui::ui::Button::l2, "Prev. ayah"},
-        {hui::ui::Button::r2, "Next ayah"},
+        {hui::ui::Button::square, "Bookmark"},
         {hui::ui::Button::l1, "Prev. surah"},
         {hui::ui::Button::r1, "Next surah"},
+        {hui::ui::Button::l2, "Prev. ayah"},
+        {hui::ui::Button::r2, "Next ayah"},
         {hui::ui::Button::left_stick, "Scroll"},
         {hui::ui::Button::dpad, "Fine scroll"},
+        {hui::ui::Button::right_stick, "Search", "Up / Down glides"},
         {hui::ui::Button::options, "Theme"},
+        {hui::ui::Button::circle, "Back"},
     };
-    const hui::ui::GlyphStyle style = hui::ui::GlyphStyle::mono(palette_.text, palette_.surface);
-    std::size_t row_index = 0;
+    float cy = first_row;
     for (const Row &row : kRows)
     {
-        const float cy = first_row + static_cast<float>(row_index++) * row_gap;
         hui::ui::draw_button(list, *fonts_, style, row.button, x, cy, glyph_size);
-        hui::ui::text(list, fonts_->regular, row.label, x + 56.0f, cy + 7.0f, 19.0f,
+        hui::ui::text(list, fonts_->regular, row.label, label_x, cy + 6.0f, 19.0f,
                       palette_.text_muted);
+        if (row.sub != nullptr)
+        {
+            // The gesture hint sits under its label, smaller and quieter, so
+            // the row reads as one button with a second gesture.
+            hui::ui::text(list, fonts_->regular, row.sub, label_x, cy + 27.0f, 14.0f,
+                          palette_.text_muted.with_alpha(0.65f));
+            cy += row_gap + 15.0f;
+        }
+        else
+        {
+            cy += row_gap;
+        }
     }
 }
 

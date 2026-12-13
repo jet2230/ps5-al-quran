@@ -59,7 +59,9 @@ Their license texts ship in `assets/licenses/`.
 
 - **App icon** — Quran medallion graphic from pngimg.com (item 64755,
   `quran_PNG13`), used under the pngimg.com free-use license; composed
-  on the app's charcoal ground.
+  on the app's charcoal ground, then masked to the medallion circle
+  (radius 211 at 512x512, 2 px feather) so the home-screen tile shows
+  only the round emblem on a transparent surround.
 - **Selection and launch background** — photograph of the Kaaba's corner
   and gold banding, Pexels photo 30273249, used under the Pexels license
   (free for commercial and non-commercial use); cropped to 16:9 and

@@ -87,6 +87,7 @@ test-unit: $(HOST_UNIT_TEST)
 
 $(HOST_UNIT_TEST): tests/test_quran.cpp src/quran/db.cpp src/quran/db.hpp \
 		src/quran/user_store.cpp src/quran/user_store.hpp \
+		src/quran/search.cpp src/quran/search.hpp \
 		src/app/recitation.hpp \
 		$(SQLITE_HOST_OBJ) tools/setup-test-dependencies.sh | test-deps
 	@printf '%s\n' '==> [test-unit] Compiling the host-native GoogleTest binary'
@@ -98,6 +99,7 @@ $(HOST_UNIT_TEST): tests/test_quran.cpp src/quran/db.cpp src/quran/db.hpp \
 		$(HOST_CXX) $(HOST_TEST_CXXFLAGS) -pthread -Isrc -I"$(UI_KIT)/src" -I"$(SQLITE_HOST_DIR)" \
 			-isystem "$$gtest/googletest/include" \
 			tests/test_quran.cpp src/quran/db.cpp src/quran/user_store.cpp \
+			src/quran/search.cpp \
 			$(SQLITE_HOST_OBJ) \
 			$(@D)/gtest-all.o \
 			$(HOST_TEST_LDFLAGS) -o $@

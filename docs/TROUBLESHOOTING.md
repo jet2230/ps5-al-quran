@@ -730,3 +730,244 @@ quit/relaunch or reboot/rebuild the title to bust the cache and re-test; if
 still silent, re-examine the AT9 stream framing. `param.json` already carries
 `pubtools.loudnessSnd0 = "-28.00"`. The old music file is kept only as a
 structural reference (`/tmp/orig_music.at9`) — it must not be restored.
+
+## Fourteenth test (2026-12-13) — highlight follows the recitation; snd0.at9 exonerated structurally
+
+**Reported (two things).** (1) When a verse's audio finishes the recitation
+correctly advances to the next verse, but the reader highlight stayed on the
+finished verse. (2) The Al-Fatiha selection sound still plays nothing on
+highlight (the Thirteenth test's open issue).
+
+### The Mushaf now follows the recitation (build M)
+
+Root cause: the wiring was one-directional. A running recitation follows the
+reader (`position_changed` -> `recitation_->play(...)`, app.cpp), but
+`advance_recitation()` only moved the audio target — nothing moved the
+reader's `sura_`/`aya_`, so the glow stayed on the finished verse.
+
+Fix: `ReadingView::follow(sura, aya)` — moves the highlight to an explicit
+verse WITHOUT `open()`'s scroll reset (no-op when already current; rebuilds
+the layout and resets scroll only when the surah changes;
+`ensure_current_visible()` glides the new verse into view exactly as
+`step_ayah` does for manual navigation). `advance_recitation()` calls it
+after `play()`, then refreshes the bookmark marker and the persisted
+position for the new verse — the same housekeeping the `position_changed`
+path does. The kAyah-repeat branch needs nothing: the verse does not change
+and the reader is already current.
+
+Deployed via `tools/http_deploy.sh` (98 files): eboot.bin sha256
+`55c0552f3e60a08d1c7425018f718b53c5de3220f1eba1eddaffad917c89b779`
+(48,755,273 bytes, download-back verified; unit 12/12; the 3 integration
+failures are the documented pre-existing ones). Awaiting the TV check:
+verse-boundary AND surah-boundary advance should move the glow; the
+bookmark marker and saved position should follow too. Do not commit until
+hardware verifies.
+
+### snd0.at9: chunk-level diff vs the known-good reference — the file is fine
+
+The old selection music was restored from git (`git show b9f580d^:sce_sys/
+snd0.at9`, 360,616 bytes) and diffed against the Al-Fatiha file chunk by
+chunk:
+
+- Chunk layout identical: RIFF/WAVE, `fmt`@20 (52 B), `fact`@80 (12 B),
+  `smpl`@100 (60 B), `data`@168; RIFF size fields correct in both.
+- `fmt` BYTE-IDENTICAL (tag 0xFFFE, 2 ch, 48 kHz, 24,000 B/s, align 512,
+  cbSize 34, mask 0x47E142D2, ATRAC9 GUID ba368d4d-...).
+- `fact` differs only in the sample count (720,000 -> 2,257,329); the two
+  trailing fields (256, 256) are identical.
+- `smpl` differs only in the loop-end sample (720,855 -> 2,257,328), which
+  tracks duration; both loop ends sit inside their files' actual data.
+- `data` is an exact multiple of the 512-byte frame in both (704 / 2,205
+  frames). Both `fact` counts sit slightly under the frame-rounded sample
+  total (720,000 < 720,896; 2,257,329 < 2,257,920) — the KNOWN-GOOD file
+  has the same property, so the Shell tolerates it.
+
+Verdict: structurally equivalent to the reference that played. The silence
+is a Shell-side presentation cache / title-registration issue, not the
+stream. Remaining steps are console-side: fully quit + relaunch the title
+(or reboot the console) to bust the cache. If still silent after a clean
+boot, the last resort is a shorter clip (~15 s, the reference's duration) —
+but the structural evidence says the file is not the problem. The music
+reference must NOT be restored (standing constraint: recitation only).
+
+## Fifteenth test (2026-12-13) — triangle gestures, circular icon, snd0 cache ruled in/out
+
+**Requested.** (1) Triangle should pause (tap) and restart the current verse
+(hold); the legend's "Recite" row becomes "Play / Pause" with a "Hold to
+restart" sub-hint. (2) The launcher icon should show only the round
+medallion on a transparent surround, like ShadowMount's. (3) The selection
+sound is still silent after a fresh app launch.
+
+### Triangle: tap = pause/resume, hold = restart (build N)
+
+`RecitationPlayer::toggle()` regains pause semantics (build J had made the
+button a plain stop): kPlaying -> kPaused with the ring drained so the pause
+lands at once (the decode loop already freezes on kPaused and keeps its file
+position, so resume continues mid-verse); kPaused -> kPlaying; kIdle/kError
+-> start. A press while kLoading still cancels the fetch — the escape hatch
+the pause-only mapping needs ("no way of stopping the audio" was about
+presses during a slow fetch being ignored).
+
+New `RecitationPlayer::restart()`: a fresh generation for the CURRENT target
+(the decode loop reopens the file from the top) plus a ring drain, so the
+verse restarts from its beginning without the already-heard tail bleeding
+in. No-op when nothing is loaded.
+
+Gesture decoding lives in App (reading screen): the hold accumulates per
+frame while `is_held(north)`; at 0.6 s the restart fires once (latched per
+press); the tap fires on RELEASE and only if the restart did not — so a hold
+is never also read as a pause, and a fast press+release between frames still
+registers as a tap (the kit's tracker accumulates edges across samples).
+Hold state resets in `enter_reading()` (the button may be physically held
+from the previous screen).
+
+Legend: the triangle row reads "Play / Pause" with a sub-row under it — a
+smaller triangle glyph plus "Hold to restart" — so one button reads as two
+gestures.
+
+### Icon: circular alpha mask
+
+icon0.png is now RGBA: the medallion (radius 211 at 512x512, measured from
+the bright-pixel bounding box, center 256,256) keeps its pixels; everything
+outside is alpha 0 with a 2 px feather on the edge. Verified pixel-exact:
+no alpha beyond r=213.5, corners fully transparent, edge smooth over a
+magenta composite. The validator only checks PNG magic + 512x512, so RGBA
+passes. The faint decorative background ring is outside the medallion and
+goes transparent with the rest. Credits note the transformation.
+
+### snd0.at9: the registered copy is current — the shell cache or the bitstream
+
+The kit's docs note the console copies sce_sys to `/user/app/<TITLEID>/sce_sys`
+and `/user/appmeta/<TITLEID>` at registration (~10 s after the folder stops
+changing). Checked on the console: both copies exist and hold the NEW
+Al-Fatiha file (1,129,128 bytes, mtime after the deploy), and the appmeta
+copy is byte-identical by sha256 download-back (f39969c9...). So the "stale
+registered copy" theory is dead — the Shell has the right file and stays
+silent.
+
+Bitstream comparison vs the known-good music reference: the reference's
+frames start with varying header bytes and long zero runs (`2e cd c1 e1 00
+00 00 00 00 00 01 9c ...`), the at9enc.py output uses a uniform 4-byte sync
+(`26 4d 53 e0`) per frame. Both decode in ffmpeg; the layouts genuinely
+differ. Remaining suspects, in order: (a) a Shell audio cache that survives
+re-registration and only clears on a console reboot; (b) the at9enc.py
+bitstream being something the Shell's ATRAC9 decoder rejects (ffmpeg is
+more lenient). A console reboot discriminates: sound after a clean boot =
+cache; still silent = bitstream, and the next step is a different encoder or
+a re-framed stream, not more of this file.
+
+## Sixteenth test (2026-12-13) — navigation gating, analog verse glide, search
+
+**Requested.** (1) Selecting a verse with RT auto-played audio even when the
+recitation was stopped or paused — navigating must not start audio the reader
+did not ask for. (2) LT/RT analog pressure should move through the verses
+quickly, the rate scaling with the pressure; the right stick up/down should
+mimic it. (3) R3 (right-stick press) should open a search popup over
+everything — page, juz, chapter and verse numbers, verse text, chapter titles
+— with results in priority order ("18" lists chapter 18 with its title text
+first, then juz 18, then page 18…).
+
+### Navigating no longer starts audio (build O)
+
+The position_changed handler in app.cpp gated on `state() != kIdle`, so a
+PAUSED recitation resumed on the new verse every time the reader moved. Now:
+kPlaying/kLoading → the recitation continues on the new verse (the "keep
+playing" case); kPaused → stop() outright, which guarantees the next triangle
+press starts the highlighted verse fresh instead of resuming the paused one;
+kIdle/kError → silent, the highlight simply moves.
+
+### Analog verse glide (build O)
+
+ReadingView::handle() now takes dt. A tap on R2/L2 still steps one verse;
+holding repeats after a 0.40 s initial delay with the interval scaling from
+0.36 s (lightest touch) to 0.10 s (full pull) — glide_interval(pressure). The
+right stick steps at once on a fresh deflection past the deadzone and then
+repeats on the same scaled interval by |stick2_y| (down = next, up = prev).
+Both obey the navigation gating above. Legend: a right-stick row ("Search" /
+"Up/Down glides verses"); row gap 64 -> 58 to fit twelve rows.
+
+### Search (build O)
+
+New QuranSearch (src/quran/search.{hpp,cpp}) — pure in-memory queries over the
+bundled database, rerun on every keystroke:
+
+- "S:A" (e.g. 2:172) → one exact hit.
+- A bare number → the chapter (with its Arabic title), the juz, the page and
+  the global verse that carry it, in that order.
+- Text → surah names (Arabic, transliteration or English, ASCII-folded), then
+  verse matches in the Arabic or the translation, each with a snippet cut on
+  UTF-8 boundaries around the first match.
+
+The UI: R3 from the reading screen opens the search screen — a query field,
+the results list in priority order, and an on-screen keyboard (digits, Latin,
+the Arabic letters in abjad order plus the hamza forms, DEL/CLR/SPACE). L1/R1
+switches pane between keyboard and results; Cross types a key or opens the
+focused result; Circle or R3 closes back onto the Mushaf. The recitation
+keeps running while searching; jumping to a result enters the reading screen
+at that verse, and the return point stays the Mushaf.
+
+Tests: four new unit tests (numeric ordering, direct reference, blank /
+out-of-range, name and text) run against the bundled assets/quran.db.
+
+### snd0 update (2026-12-13, session 16) — now a console-wide symptom
+
+Zakir reports the selection sound is dead for EVERY app, not just Al-Quran,
+and the usual "DTS audio" popup that accompanies a playing selection sound no
+longer appears at all. A bad `snd0.at9` inside one app folder cannot silence
+other apps, so this effectively retires the "at9enc.py bitstream" theory and
+points at the console's UI-audio subsystem being in a stuck state (the same
+shell cache hypothesis, now with cross-app evidence). The pending console
+REBOOT is the discriminating test: sound returning after a clean boot (for
+any app) confirms console state and clears my file of suspicion; a title
+still silent while others work would re-open the bitstream question. Do the
+reboot + re-jailbreak, then re-test the Al-Quran selection sound.
+
+## Seventeenth test (2026-12-13) — fast-scroll freeze: dead watchdog, write storm, new instrumentation (build P)
+
+**Reported.** Fast verse-glide (RT/LT hold or right stick) freezes the screen
+after ~10-15 verses on large surahs; the freeze lasts minutes and then clears
+on its own. Reproduced once; the console was never rebooted in between.
+
+### Evidence from the frozen session's app.log
+
+- The main loop stayed ALIVE through the freeze: GPU driver counters kept
+  advancing (110k -> 120k calls) while the picture sat frozen.
+- Zero app-level lines during the whole episode. The recitation was idle —
+  the 002024 fetch was a prefetch, and no "decoding"/"waiting for" lines ever
+  appeared — so no audio path was involved.
+- The frame-stall watchdog logged NOTHING. That is because it was dead code:
+  main.cpp clamps dt to 50 ms before calling App::update() (animation
+  stability), so its `dt > 0.15f` check could never be true. It has never
+  fired in any build. Frame-time evidence for the episode simply does not
+  exist — which is why the cause could not be proven from this log.
+
+### What was fixed (build P)
+
+1. **The write storm was real.** Every glide step fired position_changed ->
+   persist -> record_history -> a SQLite INSERT, up to 10x/second on the UI
+   thread, with SQLite defaults (rollback journal, synchronous=FULL):
+   fsync-bound writes on the sandbox filesystem. The intended "save at most
+   every ten verses" throttle was dead code — the inner block re-set a flag
+   that was already true. Now ReadingResult carries `save_position` on every
+   10th step; App persists on that flag only. Leaving the screen
+   (leave_reading) and deliberate surah changes still persist, so no position
+   is lost.
+2. **Store pragmas.** UserStore::open now sets `journal_mode=WAL` +
+   `synchronous=NORMAL` and creates an index on history(seen). A filesystem
+   that cannot do WAL silently keeps the rollback journal.
+3. **The watchdog now measures REAL frame time** via hui::sys::monotonic_us()
+   between update() calls (immune to the dt clamp), logging
+   `[app] frame stall: dt=... screen=... reading=S:A`, rate-limited to one
+   line per 2 s. The old duplicate/dead block is gone.
+4. **Glide heartbeat.** During a sustained glide episode the reading view logs
+   `[reading] glide S:A scroll=... target=... blocks=N` once per 2 s. The
+   next episode then identifies itself from the log alone:
+   - heartbeat lines CONTINUE while the picture is frozen -> view/scroll bug;
+   - heartbeat goes QUIET while a button is held -> input never arrived;
+   - `[app] frame stall` lines appear -> main thread blocked (and the dt
+     says how long).
+
+Honest status: the freeze cause is NOT proven — the dead watchdog meant zero
+frame-time evidence during the episode. Build P removes the one demonstrated
+per-step pathology (the fsync-bound write storm) and instruments every
+remaining hypothesis. If it recurs, app.log will name the layer.
