@@ -39,6 +39,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes clang-18 clang-format-18 clang-tidy-18 lld-18 make pkg-config tar unzip wget meson ninja-build cmake bison flex glslang-tools
+          # The ps5-opengl SDK build's generator scripts need these (u_format: yaml, builtin types: mako).
+          python3 -m pip install --quiet pyyaml mako
 
       - name: Read app identity and version
         shell: bash
