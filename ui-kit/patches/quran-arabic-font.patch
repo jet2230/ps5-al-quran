@@ -1,0 +1,24 @@
+Al-Quran: make the bundled KFGQPC HafsEx1 Uthmanic Script the first Arabic
+face, ahead of the console's SSTArabic. The kit classifies system font faces
+by their file names, so the Quran font must be a member of the Arabic group;
+its slot there also lets an app font folder that ships Hafs.ttf win over the
+console fonts when both are present.
+--- a/gfx/system_fonts.cpp
++++ b/gfx/system_fonts.cpp
+@@ -53,7 +53,7 @@
+     Script script;
+     // The same font in the weights and generations a system software version may carry; the
+     // first one found is used.
+-    const char *files[3];
++    const char *files[4];
+ };
+ constexpr Group kLatin{Script::other, {"SST-Medium.otf", "SST-Roman.otf", nullptr}};
+ constexpr Group kJapanese{Script::japanese, {"SSTJpPro-Regular.otf", "SIE-RDC-Pr5N-M-JPN.otf", "SCE-RDC-R-JPN.otf"}};
+@@ -61,7 +61,7 @@
+ constexpr Group kChinese{Script::chinese, {"DFHEI5-SONY.ttf", nullptr, nullptr}};
+ constexpr Group kThai{Script::thai, {"SSTThai-Medium.otf", "SSTThai-Roman.otf", nullptr}};
+-constexpr Group kArabic{Script::arabic, {"SSTArabic-Medium.otf", "SSTArabic-Roman.otf", nullptr}};
++constexpr Group kArabic{Script::arabic, {"Hafs.ttf", "SSTArabic-Medium.otf", "SSTArabic-Roman.otf", nullptr}};
+ 
+ // A character only one of the fonts should draw, whatever their order.
+ Script own_script(char32_t c)

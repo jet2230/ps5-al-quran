@@ -1,0 +1,488 @@
+// Al-Quran - The reading screen: a digital Mushaf, not a list of rows.
+// Copyright (C) 2026 Al-Quran contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "app/reading.hpp"
+
+#include "ui/glyphs.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <string>
+
+namespace alquran
+{
+
+namespace
+{
+
+constexpr float kSafeMargin = 96.0f;
+constexpr int kTotalAyahs = 6236;
+// Pixels per second at full stick deflection: a whole page in a few seconds.
+constexpr float kStickSpeed = 1050.0f;
+
+// The first baseline of a line sits this far below the line's top: enough
+// for the tallest diacritics the Uthmani face carries without clipping.
+constexpr float kBaselineShare = 0.78f;
+
+std::string to_text(int value)
+{
+    return std::to_string(value);
+}
+
+} // namespace
+
+void ReadingView::set_settings(const ReadingSettings &settings)
+{
+    const bool typography_changed = settings.arabic_size != settings_.arabic_size ||
+                                    settings.translation_size != settings_.translation_size ||
+                                    settings.show_translation != settings_.show_translation;
+    settings_ = settings;
+    palette_ = settings.dark ? dark_reading_palette() : light_reading_palette();
+    if (typography_changed)
+        cache_signature_.clear(); // the next draw rebuilds the layout
+}
+
+void ReadingView::open(int sura, int aya)
+{
+    if (db_ == nullptr)
+        return;
+    const SurahInfo *info = db_->surah(sura);
+    if (info == nullptr)
+        return;
+    sura_ = info->index;
+    aya_ = std::clamp(aya, 1, info->ayah_count);
+    steps_since_save_ = 0;
+    rebuild_blocks();
+    scroll_ = 0.0f;
+    scroll_target_ = 0.0f;
+    ensure_current_visible();
+    scroll_ = scroll_target_;
+}
+
+void ReadingView::open_juz(int juz)
+{
+    if (db_ == nullptr)
+        return;
+    const JuzStart *start = db_->juz(juz);
+    const AyahInfo *ayah = start != nullptr ? db_->ayah_at_global(start->global) : nullptr;
+    if (ayah != nullptr)
+        open(ayah->sura, ayah->aya);
+}
+
+void ReadingView::persist(UserStore &store) const
+{
+    store.set_last_position(sura_, aya_);
+}
+
+int ReadingView::sura() const
+{
+    return sura_;
+}
+
+int ReadingView::aya() const
+{
+    return aya_;
+}
+
+float ReadingView::progress() const
+{
+    const SurahInfo *info = db_ != nullptr ? db_->surah(sura_) : nullptr;
+    if (info == nullptr || info->ayah_count < 2)
+        return 0.0f;
+    return static_cast<float>(aya_ - 1) / static_cast<float>(info->ayah_count - 1);
+}
+
+bool ReadingView::is_bookmarked() const
+{
+    return bookmarked_;
+}
+
+ReadingResult ReadingView::handle(const hui::InputFrame &input)
+{
+    ReadingResult result;
+    if (input.is_pressed(hui::Action::jump_next))
+        step_ayah(+1, result);
+    else if (input.is_pressed(hui::Action::jump_prev))
+        step_ayah(-1, result);
+    if (input.is_pressed(hui::Action::page_next))
+        change_surah(+1, result);
+    else if (input.is_pressed(hui::Action::page_prev))
+        change_surah(-1, result);
+
+    if (input.is_pressed(hui::Action::up))
+        scroll_by(-160.0f);
+    if (input.is_pressed(hui::Action::down))
+        scroll_by(+160.0f);
+    if (input.is_pressed(hui::Action::left))
+        scroll_by(-920.0f);
+    if (input.is_pressed(hui::Action::right))
+        scroll_by(+920.0f);
+
+    // A held D-pad or the left stick glides the page: velocity now, motion
+    // per frame in update(), instead of one jump per repeat tick.
+    float velocity = input.stick_y;
+    if (input.is_held(hui::Action::up))
+        velocity -= 1.0f;
+    if (input.is_held(hui::Action::down))
+        velocity += 1.0f;
+    stick_velocity_ = std::clamp(velocity, -1.6f, 1.6f);
+
+    if (input.is_pressed(hui::Action::menu))
+        result.theme_toggle = true;
+    if (input.is_pressed(hui::Action::back))
+        result.back = true;
+    return result;
+}
+
+void ReadingView::update(float dt)
+{
+    // Analog velocity drives the target; the glide only chases it so taps
+    // still settle smoothly. Reduced motion snaps instead.
+    if (stick_velocity_ != 0.0f)
+    {
+        scroll_target_ += stick_velocity_ * kStickSpeed * dt;
+        const float body_height = layout_.body_bottom - layout_.body_top;
+        scroll_target_ = std::clamp(scroll_target_, 0.0f,
+                                    std::max(0.0f, total_height_ - body_height));
+    }
+    const float rate = settings_.reduced_motion ? 60.0f : 14.0f;
+    const float step = (scroll_target_ - scroll_) * std::min(1.0f, dt * rate);
+    scroll_ += std::fabs(step) < 0.5f ? scroll_target_ - scroll_ : step;
+}
+
+void ReadingView::step_ayah(int direction, ReadingResult &result)
+{
+    if (db_ == nullptr)
+        return;
+    const SurahInfo *info = db_->surah(sura_);
+    if (info == nullptr)
+        return;
+    int global = info->start_global + aya_ - 1 + direction;
+    global = std::clamp(global, 1, kTotalAyahs);
+    const AyahInfo *ayah = db_->ayah_at_global(global);
+    if (ayah == nullptr)
+        return;
+    const bool crossed = ayah->sura != sura_;
+    sura_ = ayah->sura;
+    aya_ = ayah->aya;
+    if (crossed)
+    {
+        rebuild_blocks();
+        scroll_ = 0.0f;
+    }
+    ensure_current_visible();
+    result.position_changed = true;
+    if (++steps_since_save_ >= 10)
+    {
+        steps_since_save_ = 0;
+        result.position_changed = true; // the owner saves at most every ten verses
+    }
+}
+
+void ReadingView::change_surah(int direction, ReadingResult &result)
+{
+    if (db_ == nullptr)
+        return;
+    const int next = std::clamp(sura_ + direction, 1, static_cast<int>(db_->surahs().size()));
+    if (next == sura_)
+        return;
+    sura_ = next;
+    aya_ = 1;
+    steps_since_save_ = 0;
+    rebuild_blocks();
+    scroll_ = 0.0f;
+    scroll_target_ = 0.0f;
+    result.position_changed = true;
+}
+
+void ReadingView::scroll_by(float pixels)
+{
+    const float body_height = layout_.body_bottom - layout_.body_top;
+    scroll_target_ = std::clamp(scroll_target_ + pixels, 0.0f,
+                                std::max(0.0f, total_height_ - body_height));
+}
+
+void ReadingView::ensure_current_visible()
+{
+    if (blocks_.empty())
+        return;
+    const std::size_t at = std::clamp<std::size_t>(static_cast<std::size_t>(aya_ - 1), 0,
+                                                    blocks_.size() - 1);
+    const AyahBlock &block = blocks_[at];
+    const float body_height = layout_.body_bottom - layout_.body_top;
+    const float margin = 56.0f;
+    if (block.top - scroll_target_ < margin)
+        scroll_target_ = block.top - margin;
+    const float bottom = block.top + block.height;
+    if (bottom - scroll_target_ > body_height - margin)
+        scroll_target_ = bottom - body_height + margin;
+    scroll_target_ = std::clamp(scroll_target_, 0.0f, std::max(0.0f, total_height_ - body_height));
+}
+
+float ReadingView::arabic_line_height() const
+{
+    return fonts_ != nullptr ? fonts_->regular.font->line_height(settings_.arabic_size) * 1.28f
+                             : settings_.arabic_size * 1.6f;
+}
+
+float ReadingView::translation_line_height() const
+{
+    return fonts_ != nullptr
+               ? fonts_->regular.font->line_height(settings_.translation_size) * 1.42f
+               : settings_.translation_size * 1.5f;
+}
+
+float ReadingView::bismillah_height() const
+{
+    if (db_ == nullptr)
+        return 0.0f;
+    const SurahInfo *info = db_->surah(sura_);
+    // Surah 1's bismillah is its first verse; surah 9 opens without one.
+    if (info == nullptr || sura_ == 1 || sura_ == 9 || info->bismillah.empty())
+        return 0.0f;
+    const float size = settings_.arabic_size * 0.82f;
+    return fonts_ != nullptr ? fonts_->regular.font->line_height(size) * 1.5f +
+                                     layout_.bismillah_extra
+                             : size * 2.0f;
+}
+
+void ReadingView::rebuild_blocks()
+{
+    if (db_ == nullptr || fonts_ == nullptr)
+    {
+        blocks_.clear();
+        total_height_ = 0.0f;
+        bismillah_height_ = 0.0f;
+        return;
+    }
+
+    const std::string signature = std::to_string(sura_) + "|" + to_text(settings_.arabic_size) +
+                                  "|" + to_text(settings_.translation_size) + "|" +
+                                  (settings_.show_translation ? "t" : "-");
+    // The layout is cached: while the surah and typography are unchanged the
+    // blocks from the last build are still valid, so scrolling only draws them
+    // instead of re-wrapping every verse of the surah on every frame. (Clearing
+    // blocks_ before this check made it dead and re-wrapped the whole surah each
+    // frame — the jerk long chapters showed.)
+    if (signature == cache_signature_ && !blocks_.empty())
+        return;
+    cache_signature_ = signature;
+
+    blocks_.clear();
+    total_height_ = 0.0f;
+    bismillah_height_ = 0.0f;
+
+    const float column_width = layout_.column_right - layout_.column_left;
+    const float arabic_width = column_width - layout_.marker_space;
+    const float arabic_lh = arabic_line_height();
+    const float translation_lh = translation_line_height();
+    bismillah_height_ = bismillah_height();
+
+    float y = bismillah_height_;
+    for (const AyahInfo &ayah : db_->surah_ayahs(sura_))
+    {
+        AyahBlock block;
+        block.ayah = &ayah;
+        block.arabic_lines =
+            fonts_->regular.font->wrap(ayah.arabic, settings_.arabic_size, arabic_width);
+        if (block.arabic_lines.empty())
+            block.arabic_lines.push_back(ayah.arabic);
+        if (settings_.show_translation && !ayah.translation.empty())
+            block.translation_lines =
+                fonts_->regular.font->wrap(ayah.translation, settings_.translation_size,
+                                           column_width);
+        block.height = static_cast<float>(block.arabic_lines.size()) * arabic_lh;
+        if (!block.translation_lines.empty())
+            block.height += layout_.translation_gap +
+                            static_cast<float>(block.translation_lines.size()) * translation_lh;
+        block.top = y;
+        blocks_.push_back(std::move(block));
+        y += blocks_.back().height + layout_.ayah_gap;
+    }
+    total_height_ = y;
+}
+
+void ReadingView::draw(hui::ui::Canvas &canvas)
+{
+    if (db_ == nullptr || fonts_ == nullptr)
+        return;
+    rebuild_blocks();
+
+    hui::gfx::DrawList &list = canvas.list;
+    const SurahInfo *info = db_->surah(sura_);
+    const AyahInfo *current = db_->ayah(sura_, aya_);
+
+    // ---- the surah heading ----
+    if (info != nullptr)
+    {
+        hui::ui::text(list, fonts_->semibold,
+                      to_text(info->index) + ".  " + info->name_en, kSafeMargin, 126.0f, 34.0f,
+                      palette_.text);
+        std::string meta = info->type + "  ·  " + to_text(info->ayah_count) + " ayat";
+        if (current != nullptr)
+            meta += "  ·  Page " + to_text(current->page) + "  ·  Juz " + to_text(current->juz);
+        hui::ui::text(list, fonts_->regular, meta, kSafeMargin, 162.0f, 21.0f, palette_.text_muted);
+        hui::ui::text(list, fonts_->regular, info->name_ar, 1920.0f - kSafeMargin, 130.0f, 38.0f,
+                      palette_.arabic, hui::gfx::Align::right);
+        if (bookmarked_)
+        {
+            const float width = fonts_->regular.measure(info->name_ar, 38.0f);
+            list.star(1920.0f - kSafeMargin - width - 30.0f, 116.0f, 13.0f, palette_.accent);
+        }
+        list.line(kSafeMargin, 184.0f, 1920.0f - kSafeMargin, 184.0f, 1.4f, palette_.rule);
+    }
+
+    // ---- the verses ----
+    list.push_clip({layout_.column_left - layout_.marker_space - 8.0f, layout_.body_top,
+                    layout_.column_right - layout_.column_left + layout_.marker_space + 56.0f,
+                    layout_.body_bottom - layout_.body_top});
+
+    // The bismillah opens every surah but the first (and the ninth), and
+    // scrolls away with the text, as it does in the printed Mushaf.
+    if (bismillah_height_ > 0.0f && db_ != nullptr)
+    {
+        const SurahInfo *bis = db_->surah(sura_);
+        const float y = layout_.body_top - scroll_;
+        if (bis != nullptr && y > -80.0f && y < layout_.body_bottom)
+        {
+            const float size = settings_.arabic_size * 0.82f;
+            const float baseline = y + fonts_->regular.font->line_height(size) * kBaselineShare;
+            hui::ui::text(list, fonts_->regular, bis->bismillah, 960.0f, baseline, size,
+                          palette_.arabic, hui::gfx::Align::center);
+        }
+    }
+
+    for (const AyahBlock &block : blocks_)
+    {
+        const float y = block.top - scroll_;
+        if (y > layout_.body_bottom || y + block.height < layout_.body_top - 60.0f)
+            continue;
+        const bool is_current = current != nullptr && block.ayah != nullptr &&
+                                block.ayah->sura == sura_ && block.ayah->aya == aya_;
+        draw_block(canvas, block, is_current);
+    }
+    list.pop_clip();
+
+    // ---- progress ----
+    const float bar_left = kSafeMargin;
+    const float bar_width = 1920.0f - 2.0f * kSafeMargin;
+    list.rounded_rect({bar_left, 1032.0f, bar_width, 4.0f}, 2.0f, palette_.rule);
+    const float filled = bar_width * std::clamp(progress(), 0.0f, 1.0f);
+    if (filled > 4.0f)
+        list.rounded_rect({bar_left, 1032.0f, filled, 4.0f}, 2.0f, palette_.accent);
+    if (current != nullptr && info != nullptr)
+    {
+        hui::ui::text(list, fonts_->regular,
+                      "Ayah " + to_text(aya_) + " of " + to_text(info->ayah_count),
+                      1920.0f - kSafeMargin, 1064.0f, 19.0f, palette_.text_muted,
+                      hui::gfx::Align::right);
+    }
+
+    draw_legend(canvas);
+}
+
+void ReadingView::draw_legend(const hui::ui::Canvas &canvas) const
+{
+    hui::gfx::DrawList &list = canvas.list;
+    const float x = 1664.0f;
+    const float glyph_size = 26.0f;
+    const float row_gap = 64.0f;
+    const float first_row = 320.0f;
+
+    hui::ui::text(list, fonts_->semibold, "CONTROLS", x, 268.0f, 19.0f, palette_.text_muted);
+    list.line(x, 284.0f, x + 208.0f, 284.0f, 1.2f, palette_.rule);
+
+    struct Row
+    {
+        hui::ui::Button button;
+        const char *label;
+    };
+    static const Row kRows[] = {
+        {hui::ui::Button::circle, "Back"},
+        {hui::ui::Button::square, "Bookmark"},
+        {hui::ui::Button::triangle, "Recite"},
+        {hui::ui::Button::cross, "Repeat mode"},
+        {hui::ui::Button::l2, "Prev. ayah"},
+        {hui::ui::Button::r2, "Next ayah"},
+        {hui::ui::Button::l1, "Prev. surah"},
+        {hui::ui::Button::r1, "Next surah"},
+        {hui::ui::Button::left_stick, "Scroll"},
+        {hui::ui::Button::dpad, "Fine scroll"},
+        {hui::ui::Button::options, "Theme"},
+    };
+    const hui::ui::GlyphStyle style = hui::ui::GlyphStyle::mono(palette_.text, palette_.surface);
+    std::size_t row_index = 0;
+    for (const Row &row : kRows)
+    {
+        const float cy = first_row + static_cast<float>(row_index++) * row_gap;
+        hui::ui::draw_button(list, *fonts_, style, row.button, x, cy, glyph_size);
+        hui::ui::text(list, fonts_->regular, row.label, x + 56.0f, cy + 7.0f, 19.0f,
+                      palette_.text_muted);
+    }
+}
+
+float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &block,
+                              bool is_current) const
+{
+    hui::gfx::DrawList &list = canvas.list;
+    const float y = block.top - scroll_;
+    const float arabic_lh = arabic_line_height();
+    const float translation_lh = translation_line_height();
+    const float column_width = layout_.column_right - layout_.column_left;
+
+    if (is_current)
+    {
+        // A soft gold wash behind the verse and a gold edge on the reading
+        // side: the highlight reads from a sofa without shouting.
+        list.rounded_rect({layout_.column_left - layout_.marker_space + 10.0f, y - 12.0f,
+                           column_width + layout_.marker_space + 40.0f, block.height + 24.0f},
+                          14.0f, palette_.accent_soft);
+        list.rounded_rect({layout_.column_right + 22.0f, y - 4.0f, 5.0f,
+                           std::max(24.0f, block.height + 8.0f)},
+                          2.5f, palette_.accent);
+    }
+
+    float baseline = y + arabic_lh * kBaselineShare;
+    // Centre the verses on the column's mid-line (the screen centre): the
+    // Arabic and the English share one centred axis instead of hugging
+    // opposite edges of the column.
+    const float centre_x = layout_.column_left + column_width * 0.5f;
+    for (const std::string &line : block.arabic_lines)
+    {
+        hui::ui::text(list, fonts_->regular, line, centre_x, baseline,
+                      settings_.arabic_size, palette_.arabic, hui::gfx::Align::center);
+        baseline += arabic_lh;
+    }
+
+    // The verse marker: a gold roundel with the ayah's number, at the end of
+    // the verse's last line — the left-hand edge in a right-to-left text.
+    if (block.ayah != nullptr)
+    {
+        const float last_baseline = baseline - arabic_lh;
+        const float marker_x = layout_.column_left - 34.0f;
+        const float marker_y = last_baseline - settings_.arabic_size * 0.30f;
+        list.circle(marker_x, marker_y, 17.0f, palette_.accent);
+        list.ring(marker_x, marker_y, 18.6f, 1.4f, palette_.accent_soft);
+        hui::ui::text(list, fonts_->semibold, to_text(block.ayah->aya), marker_x, marker_y + 6.0f,
+                      17.0f, palette_.marker_text, hui::gfx::Align::center);
+    }
+
+    if (!block.translation_lines.empty())
+    {
+        float translation_baseline =
+            y + static_cast<float>(block.arabic_lines.size()) * arabic_lh +
+            layout_.translation_gap + translation_lh * kBaselineShare;
+        for (const std::string &line : block.translation_lines)
+        {
+            hui::ui::text(list, fonts_->regular, line, centre_x, translation_baseline,
+                          settings_.translation_size, palette_.translation,
+                          hui::gfx::Align::center);
+            translation_baseline += translation_lh;
+        }
+    }
+    return y + block.height;
+}
+
+} // namespace alquran

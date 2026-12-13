@@ -1,0 +1,268 @@
+// Al-Quran - Host tests for the data layer: the bundled database and the
+// reader's store. These run on the host against the very files the console
+// ships, so a broken Tanzil build or a lost bookmark fails here first.
+// Copyright (C) 2026 Al-Quran contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "quran/db.hpp"
+#include "quran/user_store.hpp"
+#include "app/recitation.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <string>
+
+namespace
+{
+
+constexpr const char *kDbPath = "assets/quran.db";
+constexpr const char *kStorePath = "build/test_user_store.db";
+
+alquran::QuranDb g_db;
+bool g_db_open = false;
+
+class QuranDbTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        ASSERT_TRUE(g_db_open) << "assets/quran.db did not open — run tools/build_db.py";
+    }
+};
+
+bool open_db_once()
+{
+    static bool tried = false;
+    if (tried)
+        return g_db_open;
+    tried = true;
+    std::string error;
+    g_db_open = g_db.open(kDbPath, &error);
+    return g_db_open;
+}
+
+const bool kDbReady = open_db_once();
+
+} // namespace
+
+// ---- the Quran database ----
+
+TEST_F(QuranDbTest, Counts)
+{
+    EXPECT_EQ(g_db.surahs().size(), 114u);
+    EXPECT_EQ(g_db.ayahs().size(), 6236u);
+    EXPECT_EQ(g_db.juz_starts().size(), 30u);
+}
+
+TEST_F(QuranDbTest, EveryAyahIsWhole)
+{
+    int expected_global = 1;
+    int max_page = 0;
+    for (const alquran::AyahInfo &ayah : g_db.ayahs())
+    {
+        EXPECT_GE(ayah.sura, 1);
+        EXPECT_LE(ayah.sura, 114);
+        EXPECT_GE(ayah.aya, 1);
+        EXPECT_EQ(ayah.global, expected_global++) << "global index must run 1..6236 in order";
+        EXPECT_GE(ayah.page, 1);
+        EXPECT_LE(ayah.page, 604);
+        max_page = std::max(max_page, ayah.page);
+        EXPECT_GE(ayah.juz, 1);
+        EXPECT_LE(ayah.juz, 30);
+        EXPECT_FALSE(ayah.arabic.empty()) << "sura " << ayah.sura << " aya " << ayah.aya;
+        EXPECT_FALSE(ayah.translation.empty()) << "sura " << ayah.sura << " aya " << ayah.aya;
+    }
+    EXPECT_EQ(expected_global - 1, 6236);
+    EXPECT_EQ(max_page, 604) << "the Madina Mushaf pagination must reach page 604";
+}
+
+TEST_F(QuranDbTest, SurahBoundaries)
+{
+    EXPECT_EQ(g_db.surah(1)->ayah_count, 7);
+    EXPECT_EQ(g_db.surah(2)->ayah_count, 286);
+    EXPECT_EQ(g_db.surah(112)->ayah_count, 4);
+    EXPECT_EQ(g_db.surah(114)->ayah_count, 6);
+
+    const alquran::AyahInfo *first = g_db.ayah(1, 1);
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first->global, 1);
+    EXPECT_EQ(first->page, 1);
+
+    const alquran::AyahInfo *last = g_db.ayah(114, 6);
+    ASSERT_NE(last, nullptr);
+    EXPECT_EQ(last->global, 6236);
+
+    EXPECT_EQ(g_db.surah(g_db.ayahs().front().sura)->start_global, 1);
+    for (const alquran::SurahInfo &surah : g_db.surahs())
+    {
+        EXPECT_EQ(surah.start_global, g_db.ayah(surah.index, 1)->global)
+            << "surah " << surah.index;
+        EXPECT_EQ(g_db.surah_ayahs(surah.index).size(), static_cast<unsigned>(surah.ayah_count));
+    }
+}
+
+TEST_F(QuranDbTest, Bismillahs)
+{
+    // Surah 1's bismillah is its first ayah; surah 9 has none; the other
+    // 112 carry one as a surah attribute.
+    EXPECT_TRUE(g_db.surah(1)->bismillah.empty());
+    EXPECT_TRUE(g_db.surah(9)->bismillah.empty());
+    int with_bismillah = 0;
+    for (const alquran::SurahInfo &surah : g_db.surahs())
+        if (!surah.bismillah.empty())
+            ++with_bismillah;
+    EXPECT_EQ(with_bismillah, 112);
+    EXPECT_FALSE(g_db.surah(2)->bismillah.empty());
+}
+
+TEST_F(QuranDbTest, JuzAndPagesLineUp)
+{
+    EXPECT_EQ(g_db.juz(1)->sura, 1);
+    EXPECT_EQ(g_db.juz(1)->aya, 1);
+    EXPECT_EQ(g_db.juz(1)->global, 1);
+    for (std::size_t i = 1; i < g_db.juz_starts().size(); ++i)
+        EXPECT_GT(g_db.juz_starts()[i].global, g_db.juz_starts()[i - 1].global)
+            << "juz " << g_db.juz_starts()[i].juz;
+
+    // Pages tile the whole Quran: every page has ayahs and together they are
+    // all 6,236, each verse on exactly one page.
+    std::size_t covered = 0;
+    for (int page = 1; page <= 604; ++page)
+    {
+        const std::span<const alquran::AyahInfo> page_ayahs = g_db.page_ayahs(page);
+        EXPECT_FALSE(page_ayahs.empty()) << "page " << page;
+        for (const alquran::AyahInfo &ayah : page_ayahs)
+            EXPECT_EQ(ayah.page, page);
+        covered += page_ayahs.size();
+    }
+    EXPECT_EQ(covered, 6236u);
+}
+
+TEST_F(QuranDbTest, LookupFailuresAreNull)
+{
+    EXPECT_EQ(g_db.surah(0), nullptr);
+    EXPECT_EQ(g_db.surah(115), nullptr);
+    EXPECT_EQ(g_db.ayah(0, 0), nullptr);
+    EXPECT_EQ(g_db.ayah(1, 8), nullptr);
+    EXPECT_EQ(g_db.ayah_at_global(0), nullptr);
+    EXPECT_EQ(g_db.ayah_at_global(6237), nullptr);
+    EXPECT_TRUE(g_db.page_ayahs(0).empty());
+    EXPECT_TRUE(g_db.page_ayahs(605).empty());
+}
+
+TEST_F(QuranDbTest, TranslationAlignment)
+{
+    // Every translation belongs to its own verse: spot-check the famous ones
+    // by length and content, and check none is empty anywhere (above).
+    const alquran::AyahInfo *fatiha = g_db.ayah(1, 1);
+    ASSERT_NE(fatiha, nullptr);
+    EXPECT_NE(fatiha->arabic.find('\xD8'), std::string::npos) << "Arabic must be UTF-8";
+    EXPECT_NE(fatiha->translation.find("Entirely Merciful"), std::string::npos)
+        << "Sahih International of Al-Fatiha 1:1";
+    const alquran::AyahInfo *ikhlas = g_db.ayah(112, 1);
+    ASSERT_NE(ikhlas, nullptr);
+    EXPECT_NE(ikhlas->translation.find("Say"), std::string::npos);
+    // Al-Fatiha 1:1 is page 1 juz 1; Al-Ikhlas 112:1 sits in page 604's juz.
+    EXPECT_EQ(fatiha->page, 1);
+    EXPECT_EQ(fatiha->juz, 1);
+}
+
+// ---- the reader's store ----
+
+class UserStoreTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        std::remove(kStorePath);
+        std::remove("build/test_user_store.db-wal");
+        std::remove("build/test_user_store.db-shm");
+        std::string error;
+        ASSERT_TRUE(store_.open(kStorePath, &error)) << error;
+    }
+
+    void TearDown() override
+    {
+        store_.close();
+    }
+
+    alquran::UserStore store_;
+};
+
+TEST_F(UserStoreTest, DefaultsAndSettings)
+{
+    EXPECT_EQ(store_.last_sura(), 1);
+    EXPECT_EQ(store_.last_aya(), 1);
+    EXPECT_EQ(store_.get_setting("missing", "fallback"), "fallback");
+    store_.set_setting("theme_dark", "0");
+    EXPECT_EQ(store_.get_setting("theme_dark", "1"), "0");
+    store_.set_setting("theme_dark", "1");
+    EXPECT_EQ(store_.get_setting("theme_dark", "0"), "1");
+}
+
+TEST_F(UserStoreTest, BookmarksToggleAndOrder)
+{
+    EXPECT_FALSE(store_.is_bookmarked(2, 255));
+    EXPECT_TRUE(store_.toggle_bookmark(2, 255));
+    EXPECT_TRUE(store_.toggle_bookmark(36, 1));
+    EXPECT_TRUE(store_.toggle_bookmark(112, 1));
+    EXPECT_FALSE(store_.toggle_bookmark(2, 255)); // off again
+    EXPECT_EQ(store_.bookmarks().size(), 2u);
+    EXPECT_EQ(store_.bookmarks()[0].sura, 36);
+    EXPECT_EQ(store_.bookmarks()[1].sura, 112);
+    EXPECT_FALSE(store_.is_bookmarked(2, 255));
+}
+
+TEST_F(UserStoreTest, KeysStayMonotonicAfterDeletion)
+{
+    // A size-derived order key collides once a bookmark is removed; the
+    // saved order must survive it.
+    store_.toggle_bookmark(1, 1);
+    store_.toggle_bookmark(2, 1);
+    store_.toggle_bookmark(3, 1);
+    store_.toggle_bookmark(2, 1); // remove the middle one
+    store_.toggle_bookmark(4, 1);
+    ASSERT_EQ(store_.bookmarks().size(), 3u);
+    EXPECT_EQ(store_.bookmarks()[0].sura, 1);
+    EXPECT_EQ(store_.bookmarks()[1].sura, 3);
+    EXPECT_EQ(store_.bookmarks()[2].sura, 4);
+}
+
+TEST_F(UserStoreTest, HistoryAndPositionSurviveRestart)
+{
+    store_.record_history(18, 1);
+    store_.record_history(36, 1);
+    // The in-memory list holds unique positions, newest last; the database
+    // keeps the raw visit log (set_last_position is itself a visit).
+    store_.set_last_position(36, 1);
+    store_.toggle_bookmark(36, 1);
+    ASSERT_EQ(store_.history().size(), 2u);
+    EXPECT_EQ(store_.history().back().sura, 36);
+
+    store_.close();
+    alquran::UserStore reopened;
+    std::string error;
+    ASSERT_TRUE(reopened.open(kStorePath, &error)) << error;
+    EXPECT_EQ(reopened.last_sura(), 36);
+    EXPECT_EQ(reopened.last_aya(), 1);
+    EXPECT_EQ(reopened.history().size(), 3u);
+    EXPECT_EQ(reopened.history().back().sura, 36);
+    EXPECT_TRUE(reopened.is_bookmarked(36, 1));
+}
+
+TEST(RecitationUrl, NamesFilesTheWayEveryayahDoes)
+{
+    EXPECT_EQ(alquran::recitation_url(2, 1),
+              "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/002001.mp3");
+    EXPECT_EQ(alquran::recitation_url(114, 6),
+              "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/114006.mp3");
+    EXPECT_EQ(alquran::recitation_file_name(9, 4), "009004.mp3");
+}
+
+int main(int argc, char **argv)
+{
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

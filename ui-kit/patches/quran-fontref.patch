@@ -1,0 +1,14 @@
+Al-Quran: FontRef keeps a mutable Font pointer so the app can attach its
+Uthmani ComplexText provider to every loaded font at start-up. The kit
+itself never writes through it.
+--- a/ui/fonts.hpp
++++ b/ui/fonts.hpp
+@@ -18,7 +18,7 @@
+ // A loaded font and the GL texture holding its atlas.
+ struct FontRef
+ {
+-    const gfx::Font *font = nullptr;
++    gfx::Font *font = nullptr;
+     std::uint32_t texture = 0;
+ 
+     float measure(std::string_view text, float size, float tracking = 0.0f) const

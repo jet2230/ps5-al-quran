@@ -1,0 +1,579 @@
+{
+ "total_bytes": 1495802496,
+ "total_gib": 1.39,
+ "total_gb_decimal": 1.5,
+ "hours_at_128kbps": 26.0,
+ "files": 6236,
+ "by_surah": {
+  "1": {
+   "name": "The Opening",
+   "bytes": 761984,
+   "ayahs": 7
+  },
+  "2": {
+   "name": "The Cow",
+   "bytes": 116305920,
+   "ayahs": 286
+  },
+  "3": {
+   "name": "The Family of Imraan",
+   "bytes": 70203392,
+   "ayahs": 200
+  },
+  "4": {
+   "name": "The Women",
+   "bytes": 70926336,
+   "ayahs": 176
+  },
+  "5": {
+   "name": "The Table",
+   "bytes": 54843392,
+   "ayahs": 120
+  },
+  "6": {
+   "name": "The Cattle",
+   "bytes": 58114048,
+   "ayahs": 165
+  },
+  "7": {
+   "name": "The Heights",
+   "bytes": 68356096,
+   "ayahs": 206
+  },
+  "8": {
+   "name": "The Spoils of War",
+   "bytes": 24721408,
+   "ayahs": 75
+  },
+  "9": {
+   "name": "The Repentance",
+   "bytes": 50063360,
+   "ayahs": 129
+  },
+  "10": {
+   "name": "Jonas",
+   "bytes": 34881536,
+   "ayahs": 109
+  },
+  "11": {
+   "name": "Hud",
+   "bytes": 37902336,
+   "ayahs": 123
+  },
+  "12": {
+   "name": "Joseph",
+   "bytes": 34162688,
+   "ayahs": 111
+  },
+  "13": {
+   "name": "The Thunder",
+   "bytes": 15472640,
+   "ayahs": 43
+  },
+  "14": {
+   "name": "Abraham",
+   "bytes": 17375232,
+   "ayahs": 52
+  },
+  "15": {
+   "name": "The Rock",
+   "bytes": 13066240,
+   "ayahs": 99
+  },
+  "16": {
+   "name": "The Bee",
+   "bytes": 33736704,
+   "ayahs": 128
+  },
+  "17": {
+   "name": "The Night Journey",
+   "bytes": 28901376,
+   "ayahs": 111
+  },
+  "18": {
+   "name": "The Cave",
+   "bytes": 27930624,
+   "ayahs": 110
+  },
+  "19": {
+   "name": "Mary",
+   "bytes": 18282496,
+   "ayahs": 98
+  },
+  "20": {
+   "name": "Taa-Haa",
+   "bytes": 23300096,
+   "ayahs": 135
+  },
+  "21": {
+   "name": "The Prophets",
+   "bytes": 22716416,
+   "ayahs": 112
+  },
+  "22": {
+   "name": "The Pilgrimage",
+   "bytes": 23465984,
+   "ayahs": 78
+  },
+  "23": {
+   "name": "The Believers",
+   "bytes": 20191232,
+   "ayahs": 118
+  },
+  "24": {
+   "name": "The Light",
+   "bytes": 24983552,
+   "ayahs": 64
+  },
+  "25": {
+   "name": "The Criterion",
+   "bytes": 16726016,
+   "ayahs": 77
+  },
+  "26": {
+   "name": "The Poets",
+   "bytes": 24983552,
+   "ayahs": 227
+  },
+  "27": {
+   "name": "The Ant",
+   "bytes": 22335488,
+   "ayahs": 93
+  },
+  "28": {
+   "name": "The Stories",
+   "bytes": 25718784,
+   "ayahs": 88
+  },
+  "29": {
+   "name": "The Spider",
+   "bytes": 18860032,
+   "ayahs": 69
+  },
+  "30": {
+   "name": "The Romans",
+   "bytes": 15276032,
+   "ayahs": 60
+  },
+  "31": {
+   "name": "Luqman",
+   "bytes": 9836544,
+   "ayahs": 34
+  },
+  "32": {
+   "name": "The Prostration",
+   "bytes": 7905280,
+   "ayahs": 30
+  },
+  "33": {
+   "name": "The Clans",
+   "bytes": 24489984,
+   "ayahs": 73
+  },
+  "34": {
+   "name": "Sheba",
+   "bytes": 16781312,
+   "ayahs": 54
+  },
+  "35": {
+   "name": "The Originator",
+   "bytes": 15740928,
+   "ayahs": 45
+  },
+  "36": {
+   "name": "Yaseen",
+   "bytes": 14706688,
+   "ayahs": 83
+  },
+  "37": {
+   "name": "Those drawn up in Ranks",
+   "bytes": 16568320,
+   "ayahs": 182
+  },
+  "38": {
+   "name": "The letter Saad",
+   "bytes": 13641728,
+   "ayahs": 88
+  },
+  "39": {
+   "name": "The Groups",
+   "bytes": 22057216,
+   "ayahs": 75
+  },
+  "40": {
+   "name": "The Forgiver",
+   "bytes": 23080960,
+   "ayahs": 85
+  },
+  "41": {
+   "name": "Explained in detail",
+   "bytes": 15304704,
+   "ayahs": 54
+  },
+  "42": {
+   "name": "Consultation",
+   "bytes": 15489024,
+   "ayahs": 53
+  },
+  "43": {
+   "name": "Ornaments of gold",
+   "bytes": 15843328,
+   "ayahs": 89
+  },
+  "44": {
+   "name": "The Smoke",
+   "bytes": 6858752,
+   "ayahs": 59
+  },
+  "45": {
+   "name": "Crouching",
+   "bytes": 9838592,
+   "ayahs": 37
+  },
+  "46": {
+   "name": "The Dunes",
+   "bytes": 12013568,
+   "ayahs": 35
+  },
+  "47": {
+   "name": "Muhammad",
+   "bytes": 10676224,
+   "ayahs": 38
+  },
+  "48": {
+   "name": "The Victory",
+   "bytes": 10471424,
+   "ayahs": 29
+  },
+  "49": {
+   "name": "The Inner Apartments",
+   "bytes": 7208960,
+   "ayahs": 18
+  },
+  "50": {
+   "name": "The letter Qaaf",
+   "bytes": 10348672,
+   "ayahs": 45
+  },
+  "51": {
+   "name": "The Winnowing Winds",
+   "bytes": 6531072,
+   "ayahs": 60
+  },
+  "52": {
+   "name": "The Mount",
+   "bytes": 5781504,
+   "ayahs": 49
+  },
+  "53": {
+   "name": "The Star",
+   "bytes": 6211584,
+   "ayahs": 62
+  },
+  "54": {
+   "name": "The Moon",
+   "bytes": 6463488,
+   "ayahs": 55
+  },
+  "55": {
+   "name": "The Beneficent",
+   "bytes": 8534016,
+   "ayahs": 78
+  },
+  "56": {
+   "name": "The Inevitable",
+   "bytes": 8607744,
+   "ayahs": 96
+  },
+  "57": {
+   "name": "The Iron",
+   "bytes": 11552768,
+   "ayahs": 29
+  },
+  "58": {
+   "name": "The Pleading Woman",
+   "bytes": 8587264,
+   "ayahs": 22
+  },
+  "59": {
+   "name": "The Exile",
+   "bytes": 8988672,
+   "ayahs": 24
+  },
+  "60": {
+   "name": "She that is to be examined",
+   "bytes": 6889472,
+   "ayahs": 13
+  },
+  "61": {
+   "name": "The Ranks",
+   "bytes": 4018176,
+   "ayahs": 14
+  },
+  "62": {
+   "name": "Friday",
+   "bytes": 3100672,
+   "ayahs": 11
+  },
+  "63": {
+   "name": "The Hypocrites",
+   "bytes": 3346432,
+   "ayahs": 11
+  },
+  "64": {
+   "name": "Mutual Disillusion",
+   "bytes": 4687872,
+   "ayahs": 18
+  },
+  "65": {
+   "name": "Divorce",
+   "bytes": 5558272,
+   "ayahs": 12
+  },
+  "66": {
+   "name": "The Prohibition",
+   "bytes": 4857856,
+   "ayahs": 12
+  },
+  "67": {
+   "name": "The Sovereignty",
+   "bytes": 6053888,
+   "ayahs": 30
+  },
+  "68": {
+   "name": "The Pen",
+   "bytes": 5466112,
+   "ayahs": 52
+  },
+  "69": {
+   "name": "The Reality",
+   "bytes": 6651904,
+   "ayahs": 52
+  },
+  "70": {
+   "name": "The Ascending Stairways",
+   "bytes": 4734976,
+   "ayahs": 44
+  },
+  "71": {
+   "name": "Noah",
+   "bytes": 4233216,
+   "ayahs": 28
+  },
+  "72": {
+   "name": "The Jinn",
+   "bytes": 4812800,
+   "ayahs": 28
+  },
+  "73": {
+   "name": "The Enshrouded One",
+   "bytes": 3573760,
+   "ayahs": 20
+  },
+  "74": {
+   "name": "The Cloaked One",
+   "bytes": 4657152,
+   "ayahs": 56
+  },
+  "75": {
+   "name": "The Resurrection",
+   "bytes": 3178496,
+   "ayahs": 40
+  },
+  "76": {
+   "name": "Man",
+   "bytes": 5478400,
+   "ayahs": 31
+  },
+  "77": {
+   "name": "The Emissaries",
+   "bytes": 3840000,
+   "ayahs": 50
+  },
+  "78": {
+   "name": "The Announcement",
+   "bytes": 4012032,
+   "ayahs": 40
+  },
+  "79": {
+   "name": "Those who drag forth",
+   "bytes": 3604480,
+   "ayahs": 46
+  },
+  "80": {
+   "name": "He frowned",
+   "bytes": 2992128,
+   "ayahs": 42
+  },
+  "81": {
+   "name": "The Overthrowing",
+   "bytes": 2023424,
+   "ayahs": 29
+  },
+  "82": {
+   "name": "The Cleaving",
+   "bytes": 2052096,
+   "ayahs": 19
+  },
+  "83": {
+   "name": "Defrauding",
+   "bytes": 3180544,
+   "ayahs": 36
+  },
+  "84": {
+   "name": "The Splitting Open",
+   "bytes": 1939456,
+   "ayahs": 25
+  },
+  "85": {
+   "name": "The Constellations",
+   "bytes": 2058240,
+   "ayahs": 22
+  },
+  "86": {
+   "name": "The Morning Star",
+   "bytes": 1148928,
+   "ayahs": 17
+  },
+  "87": {
+   "name": "The Most High",
+   "bytes": 1247232,
+   "ayahs": 19
+  },
+  "88": {
+   "name": "The Overwhelming",
+   "bytes": 1734656,
+   "ayahs": 26
+  },
+  "89": {
+   "name": "The Dawn",
+   "bytes": 2764800,
+   "ayahs": 30
+  },
+  "90": {
+   "name": "The City",
+   "bytes": 1439744,
+   "ayahs": 20
+  },
+  "91": {
+   "name": "The Sun",
+   "bytes": 980992,
+   "ayahs": 15
+  },
+  "92": {
+   "name": "The Night",
+   "bytes": 1298560,
+   "ayahs": 21
+  },
+  "93": {
+   "name": "The Morning Hours",
+   "bytes": 772096,
+   "ayahs": 11
+  },
+  "94": {
+   "name": "The Consolation",
+   "bytes": 430080,
+   "ayahs": 8
+  },
+  "95": {
+   "name": "The Fig",
+   "bytes": 598016,
+   "ayahs": 8
+  },
+  "96": {
+   "name": "The Clot",
+   "bytes": 1142784,
+   "ayahs": 19
+  },
+  "97": {
+   "name": "The Power, Fate",
+   "bytes": 778240,
+   "ayahs": 5
+  },
+  "98": {
+   "name": "The Evidence",
+   "bytes": 1945600,
+   "ayahs": 8
+  },
+  "99": {
+   "name": "The Earthquake",
+   "bytes": 911360,
+   "ayahs": 8
+  },
+  "100": {
+   "name": "The Chargers",
+   "bytes": 784384,
+   "ayahs": 11
+  },
+  "101": {
+   "name": "The Calamity",
+   "bytes": 804864,
+   "ayahs": 11
+  },
+  "102": {
+   "name": "Competition",
+   "bytes": 679936,
+   "ayahs": 8
+  },
+  "103": {
+   "name": "The Declining Day, Epoch",
+   "bytes": 280576,
+   "ayahs": 3
+  },
+  "104": {
+   "name": "The Traducer",
+   "bytes": 669696,
+   "ayahs": 9
+  },
+  "105": {
+   "name": "The Elephant",
+   "bytes": 393216,
+   "ayahs": 5
+  },
+  "106": {
+   "name": "Quraysh",
+   "bytes": 321536,
+   "ayahs": 4
+  },
+  "107": {
+   "name": "Almsgiving",
+   "bytes": 425984,
+   "ayahs": 7
+  },
+  "108": {
+   "name": "Abundance",
+   "bytes": 198656,
+   "ayahs": 3
+  },
+  "109": {
+   "name": "The Disbelievers",
+   "bytes": 571392,
+   "ayahs": 6
+  },
+  "110": {
+   "name": "Divine Support",
+   "bytes": 325632,
+   "ayahs": 3
+  },
+  "111": {
+   "name": "The Palm Fibre",
+   "bytes": 389120,
+   "ayahs": 5
+  },
+  "112": {
+   "name": "Sincerity",
+   "bytes": 176128,
+   "ayahs": 4
+  },
+  "113": {
+   "name": "The Dawn",
+   "bytes": 327680,
+   "ayahs": 5
+  },
+  "114": {
+   "name": "Mankind",
+   "bytes": 573440,
+   "ayahs": 6
+  }
+ }
+}

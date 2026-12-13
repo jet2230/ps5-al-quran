@@ -1,0 +1,74 @@
+# Third-Party Notices
+
+Al-Quran – The Noble Quran (PPSA99040) is Copyright (C) 2026 Al-Quran
+contributors and is released under the GNU General Public License, version 3
+or later. It bundles and links the following works.
+
+## Quran text and data
+
+- **Quran text** — Tanzil.net "The Holy Quran" v1.1, Uthmani script, with
+  Tajweed marks. License: Tanzil Text License — free to copy, distribute and
+  display in any medium with attribution; the text is unaltered.
+  https://tanzil.net/ — https://tanzil.net/docs/Text_License
+- **Page, juz, surah and ruku metadata** — Tanzil `quran-data.xml`
+  (Madina Mushaf pagination, 604 pages), same text license.
+- **English translation** — Sahih International, distributed with the Tanzil
+  translations collection. https://tanzil.net/trans/
+- **Recitation** — Yasser Ad-Dussary (128 kbps MP3), streamed per verse from
+  everyayah.com, with attribution to the reciter.
+  https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/
+
+## Arabic typeface
+
+- **KFGQPC HafsEx1 Uthmanic Script** (`Hafs.ttf`) — King Fahd Glorious
+  Quran Printing Complex. Use, copy and distribution are permitted under the
+  licence embedded in the font itself; the full text is kept at
+  `assets/licenses/KFGQPC-Hafs-LICENSE.txt`.
+
+## Software
+
+- **ps5-homebrew-ui** (interface kit, pinned commit) — Copyright (C) 2026
+  the kit authors; GNU GPL v3. https://github.com/sainsaji/ps5-homebrew-ui
+- **ps5-opengl** (PS5 OpenGL SDK) — GNU GPL v3.
+  https://github.com/mihawk-99/ps5-opengl
+- **HarfBuzz 12.3.2** — "Old MIT" license. Copyright (C) 2010–2022 Google,
+  Inc. and contributors. https://harfbuzz.org
+- **FriBidi 1.0.13** — GNU LGPL v2.1 or later. https://fribidi.org
+- **FreeType 2.13.2** — FreeType License / BSD-style, plus the GNU GPL for
+  some components. https://freetype.org
+- **SQLite 3** — public domain. https://www.sqlite.org
+- **libcurl** — curl license. https://curl.se
+- **zlib** — zlib license. https://zlib.net
+- **FFmpeg 6 (avformat, avcodec, swresample)** — GNU LGPL v2.1 or later; the
+  build enables no GPL-only components. https://ffmpeg.org
+- **OpenSSL** — Apache License 2.0 (pulled in by libcurl for TLS).
+  https://www.openssl.org
+- **zstd** — BSD-style license (libcurl's compressed-transfer codec).
+  https://facebook.github.io/zstd/
+
+## Bundled Latin typefaces (interface kit)
+
+- **Inter** (regular, semibold) — SIL Open Font License 1.1.
+- **Montserrat Medium** — SIL Open Font License 1.1.
+- **DejaVu Sans Mono** — Bitstream Vera license plus public-domain additions.
+- **Patrick Hand**, **Press Start 2P** — SIL Open Font License 1.1.
+
+Their license texts ship in `assets/licenses/`.
+
+## Artwork
+
+- **App icon** — Quran medallion graphic from pngimg.com (item 64755,
+  `quran_PNG13`), used under the pngimg.com free-use license; composed
+  on the app's charcoal ground.
+- **Selection and launch background** — photograph of the Kaaba's corner
+  and gold banding, Pexels photo 30273249, used under the Pexels license
+  (free for commercial and non-commercial use); cropped to 16:9 and
+  gently darkened for menu legibility.
+
+## Notes
+
+- No Sony proprietary SDK components, leaked source code or copyrighted
+  platform assets are used; the runtime is the clean-room
+  ps5-native-app-boilerplate foundation.
+- The Quran text is verbatim Tanzil Uthmani output — not paraphrased,
+  regenerated or AI-corrected.
