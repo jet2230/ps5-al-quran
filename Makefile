@@ -44,15 +44,11 @@ APP_STATIC_ARCHIVES += .deps/ps5-opengl/libps5opengl-group.a
 APP_IMPORT_STUBS += $(OPENGL_SDK)/lib/libSceAgc.so $(OPENGL_SDK)/lib/libSceAgcDriver.so
 PACBREW_STATIC_ARCHIVES += lib/libsqlite3.a
 PACBREW_PACKAGES += libcurl
-# ffmpeg decodes the recitation mp3s; the prebuilt cross-libs sit in the
-# workspace's depends tree (same x86_64-freebsd ABI as the app).
-APP_INCLUDE_PATHS += ../depends/install/include
-APP_STATIC_ARCHIVES += ../depends/install/lib/libavformat.a \
-    ../depends/install/lib/libavcodec.a \
-    ../depends/install/lib/libswresample.a \
-    ../depends/install/lib/libavutil.a \
-    ../depends/install/lib/libz.a \
-    ../depends/install/lib/libbz2.a
+# ffmpeg decodes the recitation mp3s. Take the prebuilt ffmpeg ports from
+# the isolated PacBrew prefix (the same sysroot CI provisions) instead of the
+# workspace's ../depends tree, so a clean checkout links identically. zlib and
+# bzip2 come in transitively via the ports' pkg-config metadata.
+PACBREW_PACKAGES += libavformat libavcodec libswresample libavutil zlib
 
 RUNTIME := runtime/libc.prx
 RUNTIME_INPUTS := tools/rebuild-libc.sh \

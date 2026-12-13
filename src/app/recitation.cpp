@@ -954,11 +954,13 @@ void RecitationPlayer::decode_loop()
         }
         codec_params = stream->codecpar;
 
-        resampler = swr_alloc_set_opts(nullptr, AV_CH_LAYOUT_STEREO, AV_SAMPLE_FMT_FLTP,
-                                       kSampleRate, codec_params->channel_layout,
-                                       static_cast<AVSampleFormat>(codec_params->format),
-                                       codec_params->sample_rate, 0, nullptr);
-        if (resampler == nullptr || swr_init(resampler) != 0)
+        AVChannelLayout out_layout{};
+        av_channel_layout_default(&out_layout, 2);
+        const int swr_error = swr_alloc_set_opts2(&resampler, &out_layout, AV_SAMPLE_FMT_FLTP,
+                                                  kSampleRate, &codec_params->ch_layout,
+                                                  static_cast<AVSampleFormat>(codec_params->format),
+                                                  codec_params->sample_rate, 0, nullptr);
+        if (swr_error < 0 || resampler == nullptr || swr_init(resampler) != 0)
         {
             hui::sys::log("[recitation] resampler setup failed for %s", path.c_str());
             {
