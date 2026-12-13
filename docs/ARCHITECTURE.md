@@ -93,7 +93,7 @@ root cause and options in docs/TROUBLESHOOTING.md.
 
 ## Screens
 
-Home (continue reading, surahs, juz, pages, bookmarks, history, settings) ·
+Home (continue reading, surahs, juz, pages, bookmarks, history, settings, quit) ·
 Reading (Mushaf-style: surah header, arabic dominant, translation beneath,
 recitation highlight, verse actions) · Surah list (114, AR/EN names, ayah
 counts, Meccan/Medinan, revelation order) · Juz list (30, validated starts) ·
