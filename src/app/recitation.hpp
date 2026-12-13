@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // Copyright (C) 2026 Al-Quran contributors.
 
 #pragma once
@@ -41,7 +42,8 @@ inline std::string recitation_mirror_url(int surah, int ayah)
 {
     char name[16];
     std::snprintf(name, sizeof(name), "%03d%03d.mp3", surah, ayah);
-    return std::string("https://huggingface.co/datasets/Quran-Auido/yasser-ad-dossari-128kbps/resolve/main/") +
+    return std::string("https://huggingface.co/datasets/Quran-Auido/yasser-ad-dossari-128kbps/"
+                       "resolve/main/") +
            name;
 }
 
@@ -57,11 +59,11 @@ class RecitationPlayer
   public:
     enum class State : std::uint8_t
     {
-        kIdle,     // nothing loaded
-        kLoading,  // fetching or decoding the target ayah
-        kPlaying,  // audio flowing
-        kPaused,   // loaded, held by the reader
-        kError,    // the fetch kept failing; the reader may try again
+        kIdle,    // nothing loaded
+        kLoading, // fetching or decoding the target ayah
+        kPlaying, // audio flowing
+        kPaused,  // loaded, held by the reader
+        kError,   // the fetch kept failing; the reader may try again
     };
 
     enum class Repeat : std::uint8_t

@@ -1,4 +1,5 @@
 // Al-Quran - The application: screens, navigation and the reader's state.
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -59,8 +60,8 @@ bool App::init(const std::string &db_path, const std::string &store_path,
         *error = shaper_error;
         return false;
     }
-    for (const hui::ui::FontRef *ref : {&fonts->regular, &fonts->semibold, &fonts->display,
-                                        &fonts->mono})
+    for (const hui::ui::FontRef *ref :
+         {&fonts->regular, &fonts->semibold, &fonts->display, &fonts->mono})
         ref->font->set_complex(uthmani_.get());
 
     load_settings();
@@ -71,13 +72,13 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     // idle rather than taking the whole app down.
     recitation_ = std::make_unique<RecitationPlayer>();
     const std::size_t slash = store_path.find_last_of('/');
-    const std::string cache_dir =
-        slash == std::string::npos ? std::string("/download0/alquran/audio")
-                                   : store_path.substr(0, slash) + "/audio";
+    const std::string cache_dir = slash == std::string::npos
+                                      ? std::string("/download0/alquran/audio")
+                                      : store_path.substr(0, slash) + "/audio";
     std::string recite_error;
-    if (!recitation_->init(cache_dir,
-                           [this](int surah, int ayah) { advance_recitation(surah, ayah); },
-                           &recite_error))
+    if (!recitation_->init(
+            cache_dir, [this](int surah, int ayah) { advance_recitation(surah, ayah); },
+            &recite_error))
     {
         hui::sys::log("[alquran] recitation disabled: %s", recite_error.c_str());
         recitation_.reset();
@@ -108,14 +109,13 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     search_field_.style.sounds.rumble = 0.0f;
     search_field_.set_placeholder("Search chapters, juz, pages, verses, names or text…");
     search_field_.set_bounds({kSafeMargin, 232.0f, 1180.0f, search_field_.preferred_height()});
-    search_field_.provider =
-        [this](std::string_view query, std::vector<hui::ui::Suggestion> &out) {
-            search_hits_ = search_.run(std::string(query), 200);
-            out.reserve(search_hits_.size());
-            for (std::size_t i = 0; i < search_hits_.size(); ++i)
-                out.push_back({search_hits_[i].title, search_hits_[i].subtitle,
-                               static_cast<int>(i)});
-        };
+    search_field_.provider = [this](std::string_view query, std::vector<hui::ui::Suggestion> &out)
+    {
+        search_hits_ = search_.run(std::string(query), 200);
+        out.reserve(search_hits_.size());
+        for (std::size_t i = 0; i < search_hits_.size(); ++i)
+            out.push_back({search_hits_[i].title, search_hits_[i].subtitle, static_cast<int>(i)});
+    };
     search_keyboard_.style.bindings = hui::ui::KeyboardBindings::standard();
     search_keyboard_.style.max_length = 64;
     search_keyboard_.style.sounds.rumble = 0.0f;
@@ -142,9 +142,8 @@ void App::load_settings()
     reading_settings_.arabic_size =
         arabic.empty() ? 54.0f : static_cast<float>(std::atof(arabic.c_str()));
     const std::string translation = store_.get_setting("translation_size", "");
-    reading_settings_.translation_size = translation.empty()
-                                             ? 26.0f
-                                             : static_cast<float>(std::atof(translation.c_str()));
+    reading_settings_.translation_size =
+        translation.empty() ? 26.0f : static_cast<float>(std::atof(translation.c_str()));
 }
 
 void App::persist_settings()
@@ -439,15 +438,21 @@ void App::rebuild_home()
                        "  ·  Page " + to_text(last->page);
     }
     items.push_back({"Continue Reading", subtitle, "", "", {}, true, false, false, 0});
-    items.push_back({"Browse Surahs", "All 114 surahs of the Quran", "", "", {}, true, false,
-                     false, 1});
-    items.push_back({"Browse Juz", "The 30 juz, from Al-Fatiha to An-Nas", "", "", {}, true,
-                     false, false, 2});
+    items.push_back(
+        {"Browse Surahs", "All 114 surahs of the Quran", "", "", {}, true, false, false, 1});
+    items.push_back(
+        {"Browse Juz", "The 30 juz, from Al-Fatiha to An-Nas", "", "", {}, true, false, false, 2});
     items.push_back({"Bookmarks",
-                     to_text(static_cast<int>(store_.bookmarks().size())) + " saved verses", "",
-                     "", {}, true, false, false, 3});
-    items.push_back({"Settings", "Theme, text sizes, translation", "", "", {}, true, false, false,
-                     4});
+                     to_text(static_cast<int>(store_.bookmarks().size())) + " saved verses",
+                     "",
+                     "",
+                     {},
+                     true,
+                     false,
+                     false,
+                     3});
+    items.push_back(
+        {"Settings", "Theme, text sizes, translation", "", "", {}, true, false, false, 4});
     home_.set_items(items);
 }
 
@@ -475,9 +480,9 @@ void App::rebuild_juzs()
     for (std::size_t i = 0; i < starts.size(); ++i)
     {
         const JuzStart &start = starts[i];
-        const std::size_t end_global =
-            i + 1 < starts.size() ? static_cast<std::size_t>(starts[i + 1].global) - 1
-                                  : static_cast<std::size_t>(db_.ayahs().size());
+        const std::size_t end_global = i + 1 < starts.size()
+                                           ? static_cast<std::size_t>(starts[i + 1].global) - 1
+                                           : static_cast<std::size_t>(db_.ayahs().size());
         const AyahInfo *first = db_.ayah_at_global(start.global);
         const AyahInfo *last = db_.ayah_at_global(static_cast<int>(end_global));
         hui::ui::ListItem item;
@@ -529,8 +534,8 @@ void App::rebuild_bookmarks()
 void App::rebuild_settings()
 {
     std::vector<hui::ui::ListItem> items;
-    auto row = [](const char *title, const std::string &subtitle, const std::string &value,
-                  int tag) {
+    auto row = [](const char *title, const std::string &subtitle, const std::string &value, int tag)
+    {
         hui::ui::ListItem item;
         item.title = title;
         item.subtitle = subtitle;
@@ -639,10 +644,10 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         if (event == hui::ui::Event::activated)
         {
             const int juz = tag_of(juz_.item(juz_.focus()));
-            const AyahInfo *first = db_.ayah_at_global(
-                juz < static_cast<int>(db_.juz_starts().size())
-                    ? db_.juz_starts()[static_cast<std::size_t>(juz) - 1].global
-                    : 1);
+            const AyahInfo *first =
+                db_.ayah_at_global(juz < static_cast<int>(db_.juz_starts().size())
+                                       ? db_.juz_starts()[static_cast<std::size_t>(juz) - 1].global
+                                       : 1);
             enter_reading(first != nullptr ? first->sura : 1, first != nullptr ? first->aya : 1);
             feedback.play(hui::audio::Cue::open);
         }
@@ -883,8 +888,8 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
 
     // Options on any list screen opens the settings; on the reading screen
     // the reading view itself handled it as a theme switch.
-    if (screen_ != Screen::kReading && screen_ != Screen::kSettings &&
-        screen_ != Screen::kSearch && input.is_pressed(Action::menu))
+    if (screen_ != Screen::kReading && screen_ != Screen::kSettings && screen_ != Screen::kSearch &&
+        input.is_pressed(Action::menu))
     {
         show_settings();
         feedback.play(hui::audio::Cue::open);
@@ -915,9 +920,9 @@ void App::draw(hui::ui::Canvas &canvas, float time)
     case Screen::kJuz:
     case Screen::kBookmarks:
     {
-        const char *title = screen_ == Screen::kSurahs   ? "Surahs"
-                            : screen_ == Screen::kJuz    ? "Juz"
-                                                         : "Bookmarks";
+        const char *title = screen_ == Screen::kSurahs ? "Surahs"
+                            : screen_ == Screen::kJuz  ? "Juz"
+                                                       : "Bookmarks";
         hui::ui::text(list, fonts_->semibold, title, kSafeMargin, 160.0f, 44.0f, palette_.text);
         hui::ui::text(list, fonts_->regular,
                       screen_ == Screen::kBookmarks ? "Verses saved with Square while reading"

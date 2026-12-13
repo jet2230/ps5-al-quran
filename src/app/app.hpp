@@ -1,4 +1,5 @@
 // Al-Quran - The application: screens, navigation and the reader's state.
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 

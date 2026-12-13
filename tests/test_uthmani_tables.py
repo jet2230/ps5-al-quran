@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 # ps5-al-quran - Uthmani shaping table regression tests.
 # Copyright (C) 2026 BlackBearReloaded
 # SPDX-License-Identifier: GPL-3.0-or-later

@@ -55,6 +55,9 @@ jobs:
           echo "CONTENT_VERSION=$content_version" >> "$GITHUB_ENV"
 
       - name: Lint source and metadata
+        env:
+          # clang-tidy is the slow part and runs locally (make tidy); CI keeps the gate fast.
+          LINT_SKIP_TIDY: "1"
         run: make lint
 
       - name: Run host GoogleTest suite

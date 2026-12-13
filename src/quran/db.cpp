@@ -1,4 +1,5 @@
 // Al-Quran - Read-only access to the bundled Quran database.
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -63,9 +64,8 @@ bool QuranDb::open(const std::string &path, std::string *error)
     }
 
     Stmt surahs;
-    if (!surahs.prepare(db_,
-                        "SELECT idx, ayas, start_aya, name_ar, name_translit, name_en, type, "
-                        "revelation_order, bismillah FROM surahs ORDER BY idx"))
+    if (!surahs.prepare(db_, "SELECT idx, ayas, start_aya, name_ar, name_translit, name_en, type, "
+                             "revelation_order, bismillah FROM surahs ORDER BY idx"))
     {
         if (error != nullptr)
             *error = sqlite3_errmsg(db_);
@@ -90,9 +90,8 @@ bool QuranDb::open(const std::string &path, std::string *error)
     }
 
     Stmt ayahs;
-    if (!ayahs.prepare(db_,
-                       "SELECT sura, aya, global_index, page, juz, arabic_text, translation "
-                       "FROM ayahs ORDER BY global_index"))
+    if (!ayahs.prepare(db_, "SELECT sura, aya, global_index, page, juz, arabic_text, translation "
+                            "FROM ayahs ORDER BY global_index"))
     {
         if (error != nullptr)
             *error = sqlite3_errmsg(db_);

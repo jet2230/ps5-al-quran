@@ -1,4 +1,5 @@
 // Al-Quran - The search engine: numbers first (chapter, juz, page, verse),
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // then names, then the verses' own text. Pure queries over the in-memory
 // database, so the on-screen keyboard can rerun it on every keystroke.
 // Copyright (C) 2026 Al-Quran contributors
@@ -83,7 +84,8 @@ std::string snippet(const std::string &text, const std::string &needle, bool fol
     std::size_t end = std::min(text.size(), begin + span);
     while (begin < text.size() && (static_cast<unsigned char>(text[begin]) & 0xC0) == 0x80)
         ++begin;
-    while (end < text.size() && end > begin && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
+    while (end < text.size() && end > begin &&
+           (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
         ++end;
     std::string out;
     if (begin > 0)
@@ -169,10 +171,10 @@ std::vector<SearchHit> QuranSearch::run(const std::string &query, int limit) con
             if (const AyahInfo *ayah = db_->ayah_at_global(n); ayah != nullptr)
             {
                 const SurahInfo *info = db_->surah(ayah->sura);
-                hits.push_back(make_hit(
-                    SearchKind::Ayah, ayah->sura, ayah->aya, n, "Ayah " + to_text(n),
-                    (info != nullptr ? info->name_en + "  ·  " : "") + to_text(ayah->sura) + ":" +
-                        to_text(ayah->aya)));
+                hits.push_back(make_hit(SearchKind::Ayah, ayah->sura, ayah->aya, n,
+                                        "Ayah " + to_text(n),
+                                        (info != nullptr ? info->name_en + "  ·  " : "") +
+                                            to_text(ayah->sura) + ":" + to_text(ayah->aya)));
             }
         }
         if (limit > 0 && static_cast<int>(hits.size()) > limit)
@@ -205,12 +207,11 @@ std::vector<SearchHit> QuranSearch::run(const std::string &query, int limit) con
             continue;
         const SurahInfo *info = db_->surah(ayah.sura);
         const bool prefer_arabic = arabic_match && !translation_match;
-        hits.push_back(make_hit(
-            SearchKind::Text, ayah.sura, ayah.aya, ayah.global,
-            to_text(ayah.sura) + ":" + to_text(ayah.aya) +
-                (info != nullptr ? "  ·  " + info->name_en : ""),
-            snippet(prefer_arabic ? ayah.arabic : ayah.translation, prefer_arabic ? q : qf,
-                    !prefer_arabic)));
+        hits.push_back(make_hit(SearchKind::Text, ayah.sura, ayah.aya, ayah.global,
+                                to_text(ayah.sura) + ":" + to_text(ayah.aya) +
+                                    (info != nullptr ? "  ·  " + info->name_en : ""),
+                                snippet(prefer_arabic ? ayah.arabic : ayah.translation,
+                                        prefer_arabic ? q : qf, !prefer_arabic)));
     }
     return hits;
 }

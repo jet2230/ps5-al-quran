@@ -19,13 +19,13 @@ checked=0
 for file in "${repository_files[@]}"; do
     [[ -f $file ]] || continue
     case "$file" in
-        vendor/*|third_party/*)
+        vendor/*|third_party/*|tools/ps5-controllers/launch.c)
             # Third-party code retains its upstream licence headers.
             continue
             ;;
         *.c|*.cc|*.cpp|*.h|*.hpp|*.ld|*.py|*.ps1|*.sh|*.yml|*.yaml|Makefile|.clang-format|.clang-tidy|.env.example)
             header=$(head -n 20 "$file")
-            grep -Eq 'ps5-native-app-boilerplate|ps5-homebrew-ui|ProsperoRadio' <<<"$header"
+            grep -Eq 'ps5-native-app-boilerplate|ps5-homebrew-ui|ProsperoRadio|ps5-homebrew-dev-protocol' <<<"$header"
             grep -Fq 'Copyright (C) 2026 BlackBearReloaded' <<<"$header"
             grep -Fq 'SPDX-License-Identifier: GPL-3.0-or-later' <<<"$header"
             ((checked += 1))

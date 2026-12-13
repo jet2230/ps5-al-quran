@@ -1,4 +1,5 @@
 // Al-Quran - The reading screen: a digital Mushaf, not a list of rows.
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -29,8 +30,8 @@ constexpr float kGlideIntervalMax = 0.36f;
 constexpr float kGlideIntervalMin = 0.10f;
 float glide_interval(float amount)
 {
-    return kGlideIntervalMax - (kGlideIntervalMax - kGlideIntervalMin) *
-                                   std::clamp(amount, 0.0f, 1.0f);
+    return kGlideIntervalMax -
+           (kGlideIntervalMax - kGlideIntervalMin) * std::clamp(amount, 0.0f, 1.0f);
 }
 // Pixels per second at full stick deflection: a whole page in a few seconds.
 constexpr float kStickSpeed = 1050.0f;
@@ -219,8 +220,8 @@ ReadingResult ReadingView::handle(const hui::InputFrame &input, float dt)
         if (glide_log_t_ >= 2.0f)
         {
             glide_log_t_ = 0.0f;
-            hui::sys::log("[reading] glide %d:%d scroll=%.0f target=%.0f blocks=%zu", sura_,
-                          aya_, scroll_, scroll_target_, blocks_.size());
+            hui::sys::log("[reading] glide %d:%d scroll=%.0f target=%.0f blocks=%zu", sura_, aya_,
+                          scroll_, scroll_target_, blocks_.size());
         }
     }
     else
@@ -265,8 +266,8 @@ void ReadingView::update(float dt)
     {
         scroll_target_ += stick_velocity_ * kStickSpeed * dt;
         const float body_height = layout_.body_bottom - layout_.body_top;
-        scroll_target_ = std::clamp(scroll_target_, 0.0f,
-                                    std::max(0.0f, total_height_ - body_height));
+        scroll_target_ =
+            std::clamp(scroll_target_, 0.0f, std::max(0.0f, total_height_ - body_height));
     }
     const float rate = settings_.reduced_motion ? 60.0f : 14.0f;
     const float step = (scroll_target_ - scroll_) * std::min(1.0f, dt * rate);
@@ -326,16 +327,16 @@ void ReadingView::change_surah(int direction, ReadingResult &result)
 void ReadingView::scroll_by(float pixels)
 {
     const float body_height = layout_.body_bottom - layout_.body_top;
-    scroll_target_ = std::clamp(scroll_target_ + pixels, 0.0f,
-                                std::max(0.0f, total_height_ - body_height));
+    scroll_target_ =
+        std::clamp(scroll_target_ + pixels, 0.0f, std::max(0.0f, total_height_ - body_height));
 }
 
 void ReadingView::ensure_current_visible()
 {
     if (blocks_.empty())
         return;
-    const std::size_t at = std::clamp<std::size_t>(static_cast<std::size_t>(aya_ - 1), 0,
-                                                    blocks_.size() - 1);
+    const std::size_t at =
+        std::clamp<std::size_t>(static_cast<std::size_t>(aya_ - 1), 0, blocks_.size() - 1);
     const AyahBlock &block = blocks_[at];
     const float body_height = layout_.body_bottom - layout_.body_top;
     const float margin = 56.0f;
@@ -355,9 +356,8 @@ float ReadingView::arabic_line_height() const
 
 float ReadingView::translation_line_height() const
 {
-    return fonts_ != nullptr
-               ? fonts_->regular.font->line_height(settings_.translation_size) * 1.42f
-               : settings_.translation_size * 1.5f;
+    return fonts_ != nullptr ? fonts_->regular.font->line_height(settings_.translation_size) * 1.42f
+                             : settings_.translation_size * 1.5f;
 }
 
 float ReadingView::bismillah_height() const
@@ -369,9 +369,9 @@ float ReadingView::bismillah_height() const
     if (info == nullptr || sura_ == 1 || sura_ == 9 || info->bismillah.empty())
         return 0.0f;
     const float size = settings_.arabic_size * 0.82f;
-    return fonts_ != nullptr ? fonts_->regular.font->line_height(size) * 1.5f +
-                                     layout_.bismillah_extra
-                             : size * 2.0f;
+    return fonts_ != nullptr
+               ? fonts_->regular.font->line_height(size) * 1.5f + layout_.bismillah_extra
+               : size * 2.0f;
 }
 
 void ReadingView::rebuild_blocks()
@@ -416,9 +416,8 @@ void ReadingView::rebuild_blocks()
         if (block.arabic_lines.empty())
             block.arabic_lines.push_back(ayah.arabic);
         if (settings_.show_translation && !ayah.translation.empty())
-            block.translation_lines =
-                fonts_->regular.font->wrap(ayah.translation, settings_.translation_size,
-                                           column_width);
+            block.translation_lines = fonts_->regular.font->wrap(
+                ayah.translation, settings_.translation_size, column_width);
         block.height = static_cast<float>(block.arabic_lines.size()) * arabic_lh;
         if (!block.translation_lines.empty())
             block.height += layout_.translation_gap +
@@ -443,9 +442,8 @@ void ReadingView::draw(hui::ui::Canvas &canvas)
     // ---- the surah heading ----
     if (info != nullptr)
     {
-        hui::ui::text(list, fonts_->semibold,
-                      to_text(info->index) + ".  " + info->name_en, kSafeMargin, 126.0f, 34.0f,
-                      palette_.text);
+        hui::ui::text(list, fonts_->semibold, to_text(info->index) + ".  " + info->name_en,
+                      kSafeMargin, 126.0f, 34.0f, palette_.text);
         std::string meta = info->type + "  ·  " + to_text(info->ayah_count) + " ayat";
         if (current != nullptr)
             meta += "  ·  Page " + to_text(current->page) + "  ·  Juz " + to_text(current->juz);
@@ -504,10 +502,9 @@ void ReadingView::draw(hui::ui::Canvas &canvas)
         list.rounded_rect({bar_left, 1032.0f, filled, 4.0f}, 2.0f, palette_.accent);
     if (current != nullptr && info != nullptr)
     {
-        hui::ui::text(list, fonts_->regular,
-                      "Ayah " + to_text(aya_) + " of " + to_text(info->ayah_count),
-                      1920.0f - kSafeMargin, 1064.0f, 19.0f, palette_.text_muted,
-                      hui::gfx::Align::right);
+        hui::ui::text(
+            list, fonts_->regular, "Ayah " + to_text(aya_) + " of " + to_text(info->ayah_count),
+            1920.0f - kSafeMargin, 1064.0f, 19.0f, palette_.text_muted, hui::gfx::Align::right);
     }
 
     draw_legend(canvas);
@@ -590,9 +587,9 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
         list.rounded_rect({layout_.column_left - layout_.marker_space + 10.0f, y - 12.0f,
                            column_width + layout_.marker_space + 40.0f, block.height + 24.0f},
                           14.0f, palette_.accent_soft);
-        list.rounded_rect({layout_.column_right + 22.0f, y - 4.0f, 5.0f,
-                           std::max(24.0f, block.height + 8.0f)},
-                          2.5f, palette_.accent);
+        list.rounded_rect(
+            {layout_.column_right + 22.0f, y - 4.0f, 5.0f, std::max(24.0f, block.height + 8.0f)},
+            2.5f, palette_.accent);
     }
 
     float baseline = y + arabic_lh * kBaselineShare;
@@ -602,8 +599,8 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
     const float centre_x = layout_.column_left + column_width * 0.5f;
     for (const std::string &line : block.arabic_lines)
     {
-        hui::ui::text(list, fonts_->regular, line, centre_x, baseline,
-                      settings_.arabic_size, palette_.arabic, hui::gfx::Align::center);
+        hui::ui::text(list, fonts_->regular, line, centre_x, baseline, settings_.arabic_size,
+                      palette_.arabic, hui::gfx::Align::center);
         baseline += arabic_lh;
     }
 
@@ -622,9 +619,8 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
 
     if (!block.translation_lines.empty())
     {
-        float translation_baseline =
-            y + static_cast<float>(block.arabic_lines.size()) * arabic_lh +
-            layout_.translation_gap + translation_lh * kBaselineShare;
+        float translation_baseline = y + static_cast<float>(block.arabic_lines.size()) * arabic_lh +
+                                     layout_.translation_gap + translation_lh * kBaselineShare;
         for (const std::string &line : block.translation_lines)
         {
             hui::ui::text(list, fonts_->regular, line, centre_x, translation_baseline,

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 # Al-Quran - the 4K selection and launch backgrounds: the icon's charcoal
 # ground with faint gold rings, encoded to BC7 by hand (no texconv here).
 # Copyright (C) 2026 Al-Quran contributors

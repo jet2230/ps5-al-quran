@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // Copyright (C) 2026 Al-Quran contributors.
 
 #include "app/recitation.hpp"
@@ -17,7 +18,8 @@
 #include <openssl/x509_vfy.h>
 
 // ffmpeg is C; these headers ship without extern "C" guards.
-extern "C" {
+extern "C"
+{
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
@@ -65,7 +67,9 @@ std::atomic<int> g_pending_cleanups{0};
 
 bool file_size(const std::string &path, long long *size)
 {
-    struct stat info {};
+    struct stat info
+    {
+    };
     if (stat(path.c_str(), &info) != 0)
         return false;
     *size = static_cast<long long>(info.st_size);
@@ -133,9 +137,9 @@ long long days_from_civil(long long y, unsigned m, unsigned d)
 {
     y -= m <= 2;
     const long long era = (y >= 0 ? y : y - 399) / 400;
-    const unsigned yoe = static_cast<unsigned>(y - era * 400);            // [0, 399]
-    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;  // [0, 365]
-    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;           // [0, 146096]
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);           // [0, 399]
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1; // [0, 365]
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;          // [0, 146096]
     return era * 146097 + static_cast<long long>(doe) - 719468;
 }
 
@@ -144,9 +148,8 @@ bool parse_printed_utc(const std::string &printed, long long *epoch)
     char month[4] = {0};
     int day = 0, hour = 0, minute = 0, second = 0;
     long long year = 0;
-    if (std::sscanf(printed.c_str(), "%3s %d %d:%d:%d %lld", month, &day, &hour, &minute,
-                    &second, &year)
-        != 6)
+    if (std::sscanf(printed.c_str(), "%3s %d %d:%d:%d %lld", month, &day, &hour, &minute, &second,
+                    &year) != 6)
         return false;
     int mon = -1;
     for (int i = 0; i < 12; ++i)
@@ -157,12 +160,12 @@ bool parse_printed_utc(const std::string &printed, long long *epoch)
             break;
         }
     }
-    if (mon < 1 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60
-        || year < 1950 || year > 2100)
+    if (mon < 1 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60 || year < 1950 ||
+        year > 2100)
         return false;
-    *epoch = days_from_civil(year, static_cast<unsigned>(mon), static_cast<unsigned>(day))
-                 * 86400LL
-             + hour * 3600 + minute * 60 + second;
+    *epoch =
+        days_from_civil(year, static_cast<unsigned>(mon), static_cast<unsigned>(day)) * 86400LL +
+        hour * 3600 + minute * 60 + second;
     return true;
 }
 
@@ -171,8 +174,8 @@ bool parse_printed_utc(const std::string &printed, long long *epoch)
 bool validity_window_covers(const X509 *cert, long long now)
 {
     long long not_before = 0, not_after = 0;
-    if (!parse_printed_utc(printed_asn1_time(X509_get0_notBefore(cert)), &not_before)
-        || !parse_printed_utc(printed_asn1_time(X509_get0_notAfter(cert)), &not_after))
+    if (!parse_printed_utc(printed_asn1_time(X509_get0_notBefore(cert)), &not_before) ||
+        !parse_printed_utc(printed_asn1_time(X509_get0_notAfter(cert)), &not_after))
         return false;
     return not_before <= now && now <= not_after;
 }
@@ -195,9 +198,9 @@ int an_cert_verify_cb(int ok, X509_STORE_CTX *store_ctx)
         char subject[256] = {0};
         if (cert != nullptr)
             X509_NAME_oneline(X509_get_subject_name(cert), subject, sizeof subject);
-        hui::sys::log("[recitation] verify cb: rejecting error %d (%s) cert=%s now=%lld",
-                      err, X509_verify_cert_error_string(err),
-                      cert != nullptr ? subject : "<null>", now);
+        hui::sys::log("[recitation] verify cb: rejecting error %d (%s) cert=%s now=%lld", err,
+                      X509_verify_cert_error_string(err), cert != nullptr ? subject : "<null>",
+                      now);
     }
     return 0;
 }
@@ -233,8 +236,8 @@ CURLcode recitation_ssl_ctx_callback(CURL *easy, void *ssl_ctx, void *user)
 
 } // namespace
 
-bool RecitationPlayer::init(const std::string &cache_dir,
-                            std::function<void(int, int)> on_advance, std::string *error)
+bool RecitationPlayer::init(const std::string &cache_dir, std::function<void(int, int)> on_advance,
+                            std::string *error)
 {
     // The data volume lives behind fakelib's nullfs layer and degrades to
     // "Device busy" while another title (EVO Player) holds it: writes then
@@ -276,7 +279,9 @@ bool RecitationPlayer::init(const std::string &cache_dir,
     // The sandbox's static curl carries no CA store of its own, and the
     // everyayah.com certificate chain only verifies against a real bundle:
     // point it at the one shipped with the app when that file is there.
-    struct stat ca_info {};
+    struct stat ca_info
+    {
+    };
     constexpr const char *kBundle = "/app0/assets/certs/cacert.pem";
     if (stat(kBundle, &ca_info) == 0 && ca_info.st_size > 0)
         ca_path_ = kBundle;
@@ -290,8 +295,7 @@ bool RecitationPlayer::init(const std::string &cache_dir,
     }
     // Session 5 capture: the sandbox's time source is the one input the
     // verify re-check cannot be cross-checked from the PC.
-    hui::sys::log("[recitation] init: app epoch=%lld",
-                  static_cast<long long>(::time(nullptr)));
+    hui::sys::log("[recitation] init: app epoch=%lld", static_cast<long long>(::time(nullptr)));
     download_thread_ = std::thread([this] { download_loop(); });
     decode_thread_ = std::thread([this] { decode_loop(); });
     return true;
@@ -471,7 +475,8 @@ void RecitationPlayer::update(float /*dt*/)
     }
 }
 
-namespace {
+namespace
+{
 
 // Abortive socket close. After a completed transfer the server keeps the
 // connection alive, and curl_easy_cleanup can block waiting for the peer's
@@ -485,14 +490,18 @@ int an_sockopt(void * /*clientp*/, curl_socket_t fd, curlsocktype purpose)
 {
     if (purpose == CURLSOCKTYPE_IPCXN)
     {
-        struct linger lng {};
+        struct linger lng
+        {
+        };
         lng.l_onoff = 1;
         lng.l_linger = 0;
         setsockopt(fd, SOL_SOCKET, SO_LINGER, &lng, sizeof(lng));
         // Bound any read-driven block — e.g. a TLS shutdown waiting for the
         // peer's close_notify — instead of letting it ride the server's
         // keep-alive timer.
-        struct timeval tv {};
+        struct timeval tv
+        {
+        };
         tv.tv_sec = 2;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }
@@ -504,8 +513,8 @@ int an_sockopt(void * /*clientp*/, curl_socket_t fd, curlsocktype purpose)
 // the log. The TLS setup is the player-wide policy: the validity-window
 // override callback with the CA bundle riding along as user data (curl skips
 // CAINFO when verifypeer is off), IPv4-only, generous timeouts.
-CURLcode fetch_to_tmp(const std::string &url, const std::string &tmp,
-                      const std::string &ca_path, char *error_buffer)
+CURLcode fetch_to_tmp(const std::string &url, const std::string &tmp, const std::string &ca_path,
+                      char *error_buffer)
 {
     CURL *handle = curl_easy_init();
     if (handle == nullptr)
@@ -522,10 +531,9 @@ CURLcode fetch_to_tmp(const std::string &url, const std::string &tmp,
             const auto probe_started = std::chrono::steady_clock::now();
             const std::size_t wrote = std::fwrite(blob.data(), 1, blob.size(), probe);
             std::fflush(probe);
-            const long long probe_ms =
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - probe_started)
-                    .count();
+            const long long probe_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - probe_started)
+                                           .count();
             std::fclose(probe);
             std::remove(probe_path.c_str());
             hui::sys::log("[recitation] fs probe: %llu bytes in %lld ms",
@@ -591,10 +599,9 @@ CURLcode fetch_to_tmp(const std::string &url, const std::string &tmp,
         curl_easy_getinfo(handle, CURLINFO_STARTTRANSFER_TIME_T, &ttfb);
         curl_easy_getinfo(handle, CURLINFO_CONNECT_TIME_T, &conn);
         curl_easy_getinfo(handle, CURLINFO_SPEED_DOWNLOAD_T, &speed);
-        hui::sys::log(
-            "[recitation] curl: total=%.1fs ttfb=%.1fs conn=%.1fs speed=%.0f B/s",
-            static_cast<double>(total) / 1e6, static_cast<double>(ttfb) / 1e6,
-            static_cast<double>(conn) / 1e6, static_cast<double>(speed));
+        hui::sys::log("[recitation] curl: total=%.1fs ttfb=%.1fs conn=%.1fs speed=%.0f B/s",
+                      static_cast<double>(total) / 1e6, static_cast<double>(ttfb) / 1e6,
+                      static_cast<double>(conn) / 1e6, static_cast<double>(speed));
     }
     std::fclose(out);
     if (code != CURLE_OK)
@@ -605,11 +612,14 @@ CURLcode fetch_to_tmp(const std::string &url, const std::string &tmp,
     // owns the handle + header list; the destructor waits briefly for any
     // stragglers before curl_global_cleanup.
     g_pending_cleanups.fetch_add(1);
-    std::thread([handle, headers] {
-        curl_easy_cleanup(handle);
-        curl_slist_free_all(headers);
-        g_pending_cleanups.fetch_sub(1);
-    }).detach();
+    std::thread(
+        [handle, headers]
+        {
+            curl_easy_cleanup(handle);
+            curl_slist_free_all(headers);
+            g_pending_cleanups.fetch_sub(1);
+        })
+        .detach();
     return code;
 }
 
@@ -619,8 +629,8 @@ void RecitationPlayer::download_loop()
 {
     while (!stop_)
     {
-        Target want {};
-        Target ahead {};
+        Target want{};
+        Target ahead{};
         {
             std::lock_guard<std::mutex> lock(mutex_);
             want = target_;
@@ -639,8 +649,8 @@ void RecitationPlayer::download_loop()
                     fetch_failures_ = 0;
                     decode_failures_ = 0;
                     error_since_ = {};
-                    hui::sys::log("[recitation] retrying %d:%d after error cooldown",
-                                  want.surah, want.ayah);
+                    hui::sys::log("[recitation] retrying %d:%d after error cooldown", want.surah,
+                                  want.ayah);
                 }
             }
         }
@@ -676,8 +686,7 @@ void RecitationPlayer::download_loop()
             const bool is_target = want.surah != 0 && t.generation == want.generation;
             if (!is_target && prefetch_failed_.surah == t.surah &&
                 prefetch_failed_.ayah == t.ayah &&
-                std::chrono::steady_clock::now() - prefetch_failed_at_ <
-                    kPrefetchRetryCooldown)
+                std::chrono::steady_clock::now() - prefetch_failed_at_ < kPrefetchRetryCooldown)
                 continue;
             const std::string tmp = path + ".part";
             char error_buffer[CURL_ERROR_SIZE] = {0};
@@ -692,10 +701,8 @@ void RecitationPlayer::download_loop()
                 // byte-identical files, so retry there before this verse
                 // counts as a failure.
                 hui::sys::log("[recitation] fetch %s failed (%d: %s); trying mirror",
-                              recitation_url(t.surah, t.ayah).c_str(),
-                              static_cast<int>(code),
-                              error_buffer[0] != '\0' ? error_buffer
-                                                      : curl_easy_strerror(code));
+                              recitation_url(t.surah, t.ayah).c_str(), static_cast<int>(code),
+                              error_buffer[0] != '\0' ? error_buffer : curl_easy_strerror(code));
                 std::memset(error_buffer, 0, CURL_ERROR_SIZE);
                 used_mirror = true;
                 code = fetch_to_tmp(recitation_mirror_url(t.surah, t.ayah), tmp, ca_path_,
@@ -725,8 +732,8 @@ void RecitationPlayer::download_loop()
                     if (++fetch_failures_ >= 3 && state_ == State::kLoading)
                     {
                         state_ = State::kError;
-                        hui::sys::log("[recitation] giving up on %d:%d after %d failures",
-                                      t.surah, t.ayah, fetch_failures_);
+                        hui::sys::log("[recitation] giving up on %d:%d after %d failures", t.surah,
+                                      t.ayah, fetch_failures_);
                     }
                 }
                 else if (!is_target)
@@ -741,12 +748,11 @@ void RecitationPlayer::download_loop()
             }
             long long fetched_size = 0;
             (void)file_size(tmp, &fetched_size);
-            const long long fetch_seconds =
-                std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::steady_clock::now() - fetch_started)
-                    .count();
-            hui::sys::log("[recitation] fetched %03d%03d (%lld bytes%s, %lld s)", t.surah,
-                          t.ayah, fetched_size, used_mirror ? " mirror" : "", fetch_seconds);
+            const long long fetch_seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                                                std::chrono::steady_clock::now() - fetch_started)
+                                                .count();
+            hui::sys::log("[recitation] fetched %03d%03d (%lld bytes%s, %lld s)", t.surah, t.ayah,
+                          fetched_size, used_mirror ? " mirror" : "", fetch_seconds);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 fetch_failures_ = 0;
@@ -766,8 +772,7 @@ void RecitationPlayer::download_loop()
                 else
                 {
                     hui::sys::log("[recitation] rename %s -> %s failed (attempt %d: %s)",
-                                  tmp.c_str(), path.c_str(), attempt + 1,
-                                  std::strerror(errno));
+                                  tmp.c_str(), path.c_str(), attempt + 1, std::strerror(errno));
                     std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 }
             }
@@ -780,9 +785,8 @@ void RecitationPlayer::download_loop()
                     if (++fetch_failures_ >= 3 && state_ == State::kLoading)
                     {
                         state_ = State::kError;
-                        hui::sys::log(
-                            "[recitation] giving up on %d:%d after %d rename failures",
-                            t.surah, t.ayah, fetch_failures_);
+                        hui::sys::log("[recitation] giving up on %d:%d after %d rename failures",
+                                      t.surah, t.ayah, fetch_failures_);
                     }
                 }
                 continue;
@@ -801,7 +805,7 @@ void RecitationPlayer::decode_loop()
 
     while (!stop_)
     {
-        Target target {};
+        Target target{};
         {
             std::lock_guard<std::mutex> lock(mutex_);
             target = target_;
@@ -863,12 +867,11 @@ void RecitationPlayer::decode_loop()
             if (now - last_wait_log >= std::chrono::seconds(10))
             {
                 last_wait_log = now;
-                hui::sys::log("[recitation] waiting for %03d%03d (%lld s)", target.surah,
-                              target.ayah,
-                              static_cast<long long>(
-                                  std::chrono::duration_cast<std::chrono::seconds>(now -
-                                                                                   wait_started)
-                                      .count()));
+                hui::sys::log(
+                    "[recitation] waiting for %03d%03d (%lld s)", target.surah, target.ayah,
+                    static_cast<long long>(
+                        std::chrono::duration_cast<std::chrono::seconds>(now - wait_started)
+                            .count()));
             }
             std::this_thread::sleep_for(kPoll);
         }
@@ -908,9 +911,8 @@ void RecitationPlayer::decode_loop()
                 if (target.generation == generation_ && ++decode_failures_ >= 3)
                 {
                     state_ = State::kError;
-                    hui::sys::log(
-                        "[recitation] giving up on decoding %d:%d after %d attempts",
-                        target.surah, target.ayah, decode_failures_);
+                    hui::sys::log("[recitation] giving up on decoding %d:%d after %d attempts",
+                                  target.surah, target.ayah, decode_failures_);
                 }
             }
             avformat_free_context(format);
@@ -933,8 +935,7 @@ void RecitationPlayer::decode_loop()
         // actually ran on hardware for the first time (2026-12-12: the rename
         // retry let a verse cache land, decode ran, app crashed).
         codec = decoder != nullptr ? avcodec_alloc_context3(nullptr) : nullptr;
-        if (codec == nullptr ||
-            avcodec_parameters_to_context(codec, stream->codecpar) != 0 ||
+        if (codec == nullptr || avcodec_parameters_to_context(codec, stream->codecpar) != 0 ||
             avcodec_open2(codec, decoder, nullptr) != 0)
         {
             hui::sys::log("[recitation] decoder setup failed for %s", path.c_str());
@@ -943,9 +944,8 @@ void RecitationPlayer::decode_loop()
                 if (target.generation == generation_ && ++decode_failures_ >= 3)
                 {
                     state_ = State::kError;
-                    hui::sys::log(
-                        "[recitation] giving up on decoding %d:%d after %d attempts",
-                        target.surah, target.ayah, decode_failures_);
+                    hui::sys::log("[recitation] giving up on decoding %d:%d after %d attempts",
+                                  target.surah, target.ayah, decode_failures_);
                 }
             }
             avcodec_free_context(&codec);
@@ -966,9 +966,8 @@ void RecitationPlayer::decode_loop()
                 if (target.generation == generation_ && ++decode_failures_ >= 3)
                 {
                     state_ = State::kError;
-                    hui::sys::log(
-                        "[recitation] giving up on decoding %d:%d after %d attempts",
-                        target.surah, target.ayah, decode_failures_);
+                    hui::sys::log("[recitation] giving up on decoding %d:%d after %d attempts",
+                                  target.surah, target.ayah, decode_failures_);
                 }
             }
             swr_free(&resampler);
@@ -1025,8 +1024,9 @@ void RecitationPlayer::decode_loop()
             while (avcodec_receive_frame(codec, frame) == 0)
             {
                 const std::size_t in_frames = static_cast<std::size_t>(frame->nb_samples);
-                const std::size_t need =
-                    static_cast<std::size_t>(swr_get_out_samples(resampler, static_cast<int>(in_frames))) + 64;
+                const std::size_t need = static_cast<std::size_t>(swr_get_out_samples(
+                                             resampler, static_cast<int>(in_frames))) +
+                                         64;
                 planar.resize(need * 2);
                 const std::uint8_t *in_planes[4] = {frame->data[0], frame->data[1], frame->data[2],
                                                     frame->data[3]};
@@ -1040,7 +1040,8 @@ void RecitationPlayer::decode_loop()
                 interleaved.resize(static_cast<std::size_t>(produced) * 2);
                 for (int i = 0; i < produced; ++i)
                 {
-                    interleaved[static_cast<std::size_t>(i) * 2] = planar[static_cast<std::size_t>(i)];
+                    interleaved[static_cast<std::size_t>(i) * 2] =
+                        planar[static_cast<std::size_t>(i)];
                     interleaved[static_cast<std::size_t>(i) * 2 + 1] =
                         planar[need + static_cast<std::size_t>(i)];
                 }
@@ -1065,14 +1066,13 @@ void RecitationPlayer::decode_loop()
                                  stall_now - ring_full_since >= std::chrono::seconds(2))
                         {
                             ring_full_logged = true;
-                            hui::sys::log(
-                                "[recitation] ring full %lld s feeding %03d%03d "
-                                "(mixer starved?)",
-                                static_cast<long long>(
-                                    std::chrono::duration_cast<std::chrono::seconds>(
-                                        stall_now - ring_full_since)
-                                        .count()),
-                                target.surah, target.ayah);
+                            hui::sys::log("[recitation] ring full %lld s feeding %03d%03d "
+                                          "(mixer starved?)",
+                                          static_cast<long long>(
+                                              std::chrono::duration_cast<std::chrono::seconds>(
+                                                  stall_now - ring_full_since)
+                                                  .count()),
+                                          target.surah, target.ayah);
                         }
                         std::this_thread::sleep_for(std::chrono::milliseconds(4));
                         continue;
@@ -1087,9 +1087,8 @@ void RecitationPlayer::decode_loop()
                     // and far exceeds what is left of this packet (one MP3
                     // frame is ~26 ms), which would read — and play — garbage
                     // past the end of `interleaved`.
-                    written +=
-                        ring_.write(interleaved.data() + written * 2,
-                                    std::min(space, total - written));
+                    written += ring_.write(interleaved.data() + written * 2,
+                                           std::min(space, total - written));
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex_);

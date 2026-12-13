@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 # Al-Quran - launch/close this title through elfldr on :9021.
 # Copyright (C) 2026 Al-Quran contributors
 # SPDX-License-Identifier: GPL-3.0-or-later

@@ -147,6 +147,14 @@ app: $(RUNTIME) opengl
 	@printf '%s\n' '==> [app] Compiling, linking, signing, and assembling the app folder'
 	@bash tools/build.sh Folder
 
+ffpfsc: app
+	@printf '%s\n' '==> [ffpfsc] Packing the validated app folder into a compressed image'
+	@runner=$$(bash tools/setup-packaging-dependencies.sh ffpfsc); \
+	title=$$(python3 -c 'import json; print(json.load(open("sce_sys/param.json"))["titleId"])'); \
+	rm -f "dist/$${title}.ffpfsc"; \
+	"$$runner" pack folder --no-adjust-output-file-extension --version PS5 --verify \
+		"dist/$${title}_alquran" "dist/$${title}.ffpfsc"
+
 deploy:
 	@printf '%s\n' '==> [deploy] Building and publishing the selected app output over FTP'
 	@bash tools/deploy.sh

@@ -1,4 +1,5 @@
 // Al-Quran - The reader's own state: preferences, bookmarks, history.
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -59,8 +60,8 @@ void run(sqlite3 *db, const char *sql)
 
 bool UserStore::open(const std::string &path, std::string *error)
 {
-    const int opened = sqlite3_open_v2(path.c_str(), &db_,
-                                       SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+    const int opened =
+        sqlite3_open_v2(path.c_str(), &db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
     if (opened != SQLITE_OK)
     {
         if (error != nullptr)
@@ -69,13 +70,12 @@ bool UserStore::open(const std::string &path, std::string *error)
         db_ = nullptr;
         return false;
     }
-    run(db_,
-        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
-        "CREATE TABLE IF NOT EXISTS bookmarks (sura INTEGER NOT NULL, aya INTEGER NOT NULL,"
-        " saved INTEGER NOT NULL, PRIMARY KEY (sura, aya));"
-        "CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " sura INTEGER NOT NULL, aya INTEGER NOT NULL, seen INTEGER NOT NULL);"
-        "CREATE INDEX IF NOT EXISTS idx_history_seen ON history (seen);");
+    run(db_, "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+             "CREATE TABLE IF NOT EXISTS bookmarks (sura INTEGER NOT NULL, aya INTEGER NOT NULL,"
+             " saved INTEGER NOT NULL, PRIMARY KEY (sura, aya));"
+             "CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+             " sura INTEGER NOT NULL, aya INTEGER NOT NULL, seen INTEGER NOT NULL);"
+             "CREATE INDEX IF NOT EXISTS idx_history_seen ON history (seen);");
     // Verse navigation writes constantly; the SQLite defaults (rollback
     // journal, synchronous=FULL) fsync per insert, and on the sandbox
     // filesystem that stalled the UI thread during fast scrolling. WAL +
@@ -200,9 +200,8 @@ bool UserStore::toggle_bookmark(int sura, int aya)
         sqlite3_bind_int(stmt.stmt, 2, aya);
         stmt.step();
         bookmarks_.erase(std::remove_if(bookmarks_.begin(), bookmarks_.end(),
-                                        [sura, aya](const Bookmark &bookmark) {
-                                            return bookmark.sura == sura && bookmark.aya == aya;
-                                        }),
+                                        [sura, aya](const Bookmark &bookmark)
+                                        { return bookmark.sura == sura && bookmark.aya == aya; }),
                          bookmarks_.end());
     }
     else
@@ -232,9 +231,8 @@ void UserStore::record_history(int sura, int aya)
     // Keep the in-memory list as the most recent positions, for the home
     // screen's "Continue Reading" and the history screen.
     history_.erase(std::remove_if(history_.begin(), history_.end(),
-                                  [sura, aya](const Bookmark &entry) {
-                                      return entry.sura == sura && entry.aya == aya;
-                                  }),
+                                  [sura, aya](const Bookmark &entry)
+                                  { return entry.sura == sura && entry.aya == aya; }),
                    history_.end());
     // The newest position is the last one, as the history promises.
     history_.push_back(Bookmark{sura, aya});

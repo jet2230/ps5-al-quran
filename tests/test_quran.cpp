@@ -1,4 +1,5 @@
 // Al-Quran - Host tests for the data layer: the bundled database and the
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // reader's store. These run on the host against the very files the console
 // ships, so a broken Tanzil build or a lost bookmark fails here first.
 // Copyright (C) 2026 Al-Quran contributors
@@ -98,8 +99,7 @@ TEST_F(QuranDbTest, SurahBoundaries)
     EXPECT_EQ(g_db.surah(g_db.ayahs().front().sura)->start_global, 1);
     for (const alquran::SurahInfo &surah : g_db.surahs())
     {
-        EXPECT_EQ(surah.start_global, g_db.ayah(surah.index, 1)->global)
-            << "surah " << surah.index;
+        EXPECT_EQ(surah.start_global, g_db.ayah(surah.index, 1)->global) << "surah " << surah.index;
         EXPECT_EQ(g_db.surah_ayahs(surah.index).size(), static_cast<unsigned>(surah.ayah_count));
     }
 }
@@ -316,16 +316,12 @@ TEST_F(QuranDbTest, NameAndTextQueries)
     // An English chapter-name fragment finds its chapter by name.
     const std::string name_fragment = g_db.surahs()[1].name_en.substr(0, 5);
     const auto name_hits = search.run(name_fragment, 50);
-    EXPECT_TRUE(std::any_of(name_hits.begin(), name_hits.end(),
-                            [](const alquran::SearchHit &hit) {
-                                return hit.kind == alquran::SearchKind::Name && hit.sura == 2;
-                            }));
+    EXPECT_TRUE(std::any_of(name_hits.begin(), name_hits.end(), [](const alquran::SearchHit &hit)
+                            { return hit.kind == alquran::SearchKind::Name && hit.sura == 2; }));
     // The Arabic chapter name finds the chapter by name too.
     const auto ar_hits = search.run(g_db.surahs().front().name_ar, 20);
-    EXPECT_TRUE(std::any_of(ar_hits.begin(), ar_hits.end(),
-                            [](const alquran::SearchHit &hit) {
-                                return hit.kind == alquran::SearchKind::Name && hit.sura == 1;
-                            }));
+    EXPECT_TRUE(std::any_of(ar_hits.begin(), ar_hits.end(), [](const alquran::SearchHit &hit)
+                            { return hit.kind == alquran::SearchKind::Name && hit.sura == 1; }));
 }
 
 int main(int argc, char **argv)

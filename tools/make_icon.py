@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 # Al-Quran - the launcher icon: shaped Uthmani calligraphy on the app's own
 # charcoal-and-gold palette. Regenerate with:  python3 tools/make_icon.py
 #

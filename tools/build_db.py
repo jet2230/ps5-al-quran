@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Al-Quran - build the offline Quran database from Tanzil sources.
 
 Inputs (all in data/, acquired and verified in Phase 1):

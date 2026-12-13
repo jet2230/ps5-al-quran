@@ -1,4 +1,5 @@
 // Al-Quran - console libc compatibility boundary.
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -107,14 +108,30 @@ extern "C" int dladdr(const void * /*address*/, Dl_info *info)
 // zstd keeps its tracing hooks as weak references inside libzstd.a; nothing
 // calls them on this path, but the weak undefined survives the link and the
 // stub check counts them as required.
-extern "C" void ZSTD_trace_decompress_begin() {}
-extern "C" void ZSTD_trace_decompress_end() {}
-extern "C" void ZSTD_trace_compress_begin() {}
-extern "C" void ZSTD_trace_compress_end() {}
-extern "C" void ZSTD_trace_flush_begin() {}
-extern "C" void ZSTD_trace_flush_end() {}
-extern "C" void ZSTD_trace_begin() {}
-extern "C" void ZSTD_trace_end() {}
+extern "C" void ZSTD_trace_decompress_begin()
+{
+}
+extern "C" void ZSTD_trace_decompress_end()
+{
+}
+extern "C" void ZSTD_trace_compress_begin()
+{
+}
+extern "C" void ZSTD_trace_compress_end()
+{
+}
+extern "C" void ZSTD_trace_flush_begin()
+{
+}
+extern "C" void ZSTD_trace_flush_end()
+{
+}
+extern "C" void ZSTD_trace_begin()
+{
+}
+extern "C" void ZSTD_trace_end()
+{
+}
 
 extern "C" int fchown(int descriptor, uid_t owner, gid_t group)
 {

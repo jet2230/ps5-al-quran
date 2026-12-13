@@ -1,4 +1,5 @@
 // Al-Quran - In-memory search over the whole Mushaf: chapters, juz, pages,
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // verses and their text, in the reader's priority order.
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -23,14 +24,14 @@ enum class SearchKind
     Juz,
     Page,
     Ayah, // a global verse number
-    Name,  // a surah name match (Arabic, transliteration or English)
-    Text,  // a verse text match (Arabic or the translation)
+    Name, // a surah name match (Arabic, transliteration or English)
+    Text, // a verse text match (Arabic or the translation)
 };
 
 struct SearchHit
 {
     SearchKind kind = SearchKind::Chapter;
-    int sura = 1;         // where Cross jumps to
+    int sura = 1; // where Cross jumps to
     int aya = 1;
     int number = 0;       // the number that matched (chapter/juz/page/global ayah)
     std::string title;    // the row's main line
@@ -43,7 +44,9 @@ struct SearchHit
 class QuranSearch
 {
   public:
-    explicit QuranSearch(const QuranDb *db) : db_(db) {}
+    explicit QuranSearch(const QuranDb *db) : db_(db)
+    {
+    }
 
     // The hits in priority order, truncated to `limit` entries. An empty
     // (or blank) query matches nothing.

@@ -1,4 +1,5 @@
 // Al-Quran - Application entry point: the display, the fonts, the
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // controller, the audio and the frame loop that drives the screens.
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -122,8 +123,7 @@ int main()
     for (;;)
     {
         const std::int64_t now = hui::sys::monotonic_us();
-        float dt = frames == 0 ? 1.0f / 60.0f
-                               : static_cast<float>(now - last_frame_start) / 1e6f;
+        float dt = frames == 0 ? 1.0f / 60.0f : static_cast<float>(now - last_frame_start) / 1e6f;
         last_frame_start = now;
         if (dt > 0.05f)
             dt = 0.05f;
@@ -137,9 +137,8 @@ int main()
         const std::int64_t t_frame = now;
         const std::size_t count = pad.read(samples);
         const std::int64_t t_pad = hui::sys::monotonic_us();
-        const hui::InputFrame input =
-            tracker.update(std::span<const hui::PadSample>(samples, count),
-                           static_cast<std::uint64_t>(now));
+        const hui::InputFrame input = tracker.update(
+            std::span<const hui::PadSample>(samples, count), static_cast<std::uint64_t>(now));
         const std::int64_t t_tracker = hui::sys::monotonic_us();
 
         hui::ui::Feedback feedback;
@@ -165,16 +164,15 @@ int main()
         const std::int64_t work_us = t_present - t_frame;
         if (work_us > 150000)
         {
-            hui::sys::log(
-                "[main] stall breakdown: total=%lld ms  pad=%lld  tracker=%lld  "
-                "update=%lld  cues=%lld  draw=%lld  present=%lld",
-                static_cast<long long>(work_us / 1000),
-                static_cast<long long>((t_pad - t_frame) / 1000),
-                static_cast<long long>((t_tracker - t_pad) / 1000),
-                static_cast<long long>((t_update - t_tracker) / 1000),
-                static_cast<long long>((t_cues - t_update) / 1000),
-                static_cast<long long>((t_draw - t_cues) / 1000),
-                static_cast<long long>((t_present - t_draw) / 1000));
+            hui::sys::log("[main] stall breakdown: total=%lld ms  pad=%lld  tracker=%lld  "
+                          "update=%lld  cues=%lld  draw=%lld  present=%lld",
+                          static_cast<long long>(work_us / 1000),
+                          static_cast<long long>((t_pad - t_frame) / 1000),
+                          static_cast<long long>((t_tracker - t_pad) / 1000),
+                          static_cast<long long>((t_update - t_tracker) / 1000),
+                          static_cast<long long>((t_cues - t_update) / 1000),
+                          static_cast<long long>((t_draw - t_cues) / 1000),
+                          static_cast<long long>((t_present - t_draw) / 1000));
             // The log stream is buffered now (runtime_shims.c); freeze
             // evidence must reach the volume even if the next frame dies.
             std::fflush(stdout);

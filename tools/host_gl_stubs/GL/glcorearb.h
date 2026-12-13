@@ -1,4 +1,5 @@
 // Al-Quran - the handful of GL entry points the Uthmani provider touches,
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // as no-ops, so the text pipeline compiles and runs on the host.
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later

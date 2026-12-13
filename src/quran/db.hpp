@@ -1,4 +1,5 @@
 // Al-Quran - Read-only access to the bundled Quran database.
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -16,13 +17,13 @@ namespace alquran
 // One surah as the Mushaf knows it.
 struct SurahInfo
 {
-    int index = 0;         // 1..114
+    int index = 0; // 1..114
     int ayah_count = 0;
-    int start_global = 0;  // its first ayah, numbered 1..6236
+    int start_global = 0; // its first ayah, numbered 1..6236
     std::string name_ar;
     std::string name_translit;
     std::string name_en;
-    std::string type;      // "Meccan" or "Medinan"
+    std::string type; // "Meccan" or "Medinan"
     int revelation_order = 0;
     std::string bismillah; // empty for surah 1 (whose ayah 1 is it) and surah 9
 };

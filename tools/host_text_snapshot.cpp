@@ -1,4 +1,5 @@
 // Al-Quran - host snapshot of the Uthmani text pipeline: shape a line with
+// Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 // the real provider, then paint the distance fields it produced into a PPM so
 // the TV's output can be inspected off-console.
 // Copyright (C) 2026 Al-Quran contributors

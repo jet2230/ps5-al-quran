@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
 # Al-Quran - publish dist/<TITLE_ID>_alquran over the console's HTTP file manager.
 # Copyright (C) 2026 Al-Quran contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
