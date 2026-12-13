@@ -92,6 +92,7 @@ $(HOST_UNIT_TEST): tests/test_quran.cpp src/quran/db.cpp src/quran/db.hpp \
 		$(SQLITE_HOST_OBJ) tools/setup-test-dependencies.sh | test-deps
 	@printf '%s\n' '==> [test-unit] Compiling the host-native GoogleTest binary'
 	@mkdir -p -- $(@D)
+	@bash tools/prepare-ui-kit.sh >/dev/null
 	@gtest=$$(bash tools/setup-test-dependencies.sh); \
 		$(HOST_CXX) -std=c++20 -O2 -pthread \
 			-isystem "$$gtest/googletest/include" -I"$$gtest/googletest" \
