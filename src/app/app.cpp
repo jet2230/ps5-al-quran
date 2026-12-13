@@ -103,6 +103,9 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     // text) as the suggestion order; each suggestion carries the hit's index
     // so opening it jumps the Mushaf. The keyboard is the one players know.
     search_field_.style.max_rows = 6;
+    // A silent pad, same as the lists: the kit rumbles on focus and key
+    // presses by default, and the search screen is where that shows up.
+    search_field_.style.sounds.rumble = 0.0f;
     search_field_.set_placeholder("Search chapters, juz, pages, verses, names or text…");
     search_field_.set_bounds({kSafeMargin, 232.0f, 1180.0f, search_field_.preferred_height()});
     search_field_.provider =
@@ -115,6 +118,7 @@ bool App::init(const std::string &db_path, const std::string &store_path,
         };
     search_keyboard_.style.bindings = hui::ui::KeyboardBindings::standard();
     search_keyboard_.style.max_length = 64;
+    search_keyboard_.style.sounds.rumble = 0.0f;
     search_keyboard_.set_bounds({430.0f, 626.0f, 1060.0f, 414.0f});
     search_keyboard_.on_text = [this](std::string_view utf8) { search_field_.insert(utf8); };
     search_keyboard_.on_backspace = [this] { search_field_.backspace(); };
@@ -711,7 +715,8 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
     case Screen::kReading:
     {
-        if (input.is_pressed(Action::r3))
+        // The touchpad click opens the search (the old R3 binding is gone).
+        if (input.is_pressed(Action::touch))
         {
             show_search();
             feedback.play(hui::audio::Cue::open);
@@ -813,8 +818,9 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         // opening a result moves the Mushaf.
         if (recitation_ != nullptr)
             recitation_->update(dt);
-        // R3 always closes the search, typing or not.
-        if (input.is_pressed(Action::r3))
+        // The touchpad always closes the search, typing or not (it is the
+        // same key that opened it, so it toggles).
+        if (input.is_pressed(Action::touch))
         {
             close_search();
             feedback.play(hui::audio::Cue::back);
@@ -845,14 +851,20 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             }
             if (event == hui::ui::Event::activated)
             {
-                if (search_field_.has_pick())
+                // A recent-query row carries tag 0 and an empty detail; the
+                // kit has already put the query back into the field, and no
+                // hit list is guaranteed behind it — only real hits (which
+                // always carry a detail line) open a verse, and never past
+                // the list the last provider run filled.
+                const std::size_t tag = static_cast<std::size_t>(search_field_.picked().tag);
+                if (search_field_.has_pick() && !search_field_.picked().detail.empty() &&
+                    tag < search_hits_.size())
                 {
-                    const SearchHit &hit =
-                        search_hits_[static_cast<std::size_t>(search_field_.picked().tag)];
+                    const SearchHit &hit = search_hits_[tag];
                     enter_reading(hit.sura, hit.aya);
                     feedback.play(hui::audio::Cue::open);
                 }
-                else
+                else if (!search_field_.has_pick())
                 {
                     // Cross on the field: the keyboard takes the focus and
                     // types into it (the field keeps its caret meanwhile).

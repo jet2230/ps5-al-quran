@@ -482,7 +482,11 @@ void ReadingView::draw(hui::ui::Canvas &canvas)
 
     for (const AyahBlock &block : blocks_)
     {
-        const float y = block.top - scroll_;
+        // Content space starts at the body's top edge (the bismillah owns
+        // content [0, bismillah_height_)), so a block's screen y is its
+        // content y under body_top — without it the first verse of every
+        // surah drew 216 px high, clipped and under the bismillah.
+        const float y = layout_.body_top + block.top - scroll_;
         if (y > layout_.body_bottom || y + block.height < layout_.body_top - 60.0f)
             continue;
         const bool is_current = current != nullptr && block.ayah != nullptr &&
@@ -542,7 +546,8 @@ void ReadingView::draw_legend(const hui::ui::Canvas &canvas) const
         {hui::ui::Button::r2, "Next ayah"},
         {hui::ui::Button::left_stick, "Scroll"},
         {hui::ui::Button::dpad, "Fine scroll"},
-        {hui::ui::Button::right_stick, "Search", "Up / Down glides"},
+        {hui::ui::Button::right_stick, "Verse glide", "Up / Down"},
+        {hui::ui::Button::touchpad, "Search"},
         {hui::ui::Button::options, "Theme"},
         {hui::ui::Button::circle, "Back"},
     };
@@ -571,7 +576,9 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
                               bool is_current) const
 {
     hui::gfx::DrawList &list = canvas.list;
-    const float y = block.top - scroll_;
+    // Screen y follows the same body_top + content mapping as the cull in
+    // draw(), so verses and the bismillah scroll as one page.
+    const float y = layout_.body_top + block.top - scroll_;
     const float arabic_lh = arabic_line_height();
     const float translation_lh = translation_line_height();
     const float column_width = layout_.column_right - layout_.column_left;

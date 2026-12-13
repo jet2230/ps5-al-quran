@@ -57,15 +57,22 @@ __attribute__((constructor)) static void hui_open_log(void)
     /* Keep the previous launch's log for post-close inspection. */
     rename(log_path, prev_path);
     FILE *stream = freopen(log_path, "w", stdout);
-    /* Start a fresh receipt, then make both streams append-only and unbuffered
-     * so the log survives a shell close or a GPU fail-stop. */
+    /* Start a fresh receipt, then make both streams append-only. They are
+     * fully buffered (32 KiB), not unbuffered: every log line used to be a
+     * write() syscall, and the GL driver's periodic diagnostic dump (~13
+     * lines) lands inside the render loop — on a volume whose small writes
+     * cost tens of milliseconds each, the dump alone froze frames for
+     * 0.9-18 s (observed 2026-12-13, attributed to present). Buffering
+     * batches the spam into one syscall per 32 KiB. The cost is up to 32
+     * KiB of log lost on a hard kill; catchReturnFromMain() still flushes,
+     * and the frame-loop stall report force-flushes itself (main.cpp). */
     if (stream != NULL)
         stream = freopen(log_path, "a", stdout);
     if (stream != NULL)
-        setvbuf(stream, NULL, _IONBF, 0);
+        setvbuf(stream, NULL, _IOFBF, 32768);
     stream = freopen(log_path, "a", stderr);
     if (stream != NULL)
-        setvbuf(stream, NULL, _IONBF, 0);
+        setvbuf(stream, NULL, _IOFBF, 32768);
 }
 
 /* Returning from main or calling exit() crashes a native title; stay alive

@@ -348,6 +348,15 @@ done
 # The interface's baked fonts come with the kit.
 mkdir -p "$app/assets/fonts"
 cp -a "$ui_kit/assets/fonts/." "$app/assets/fonts/"
+# The sound bank reads an index.txt manifest before it lists a directory,
+# and the console's app volume answered opendir with nothing while the files
+# were plainly there (observed 2026-12-13: the bank loaded 0 cues and every
+# UI sound fell back to a synthesised tone). Write one manifest per sound
+# set so the bank never depends on directory listing.
+for setdir in "$app"/assets/audio/sfx/*/; do
+    [[ -d $setdir ]] || continue
+    ls -1 "$setdir" | grep -vx 'index\.txt' | sort > "$setdir/index.txt"
+done
 
 [[ -f $root/runtime/libc.prx ]] || bash "$root/tools/rebuild-libc.sh"
 (cd "$root/runtime" && sha256sum --check --strict libc.prx.sha256)

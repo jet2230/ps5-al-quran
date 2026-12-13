@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <span>
 #include <string>
 #include <vector>
@@ -128,26 +129,56 @@ int main()
             dt = 0.05f;
         seconds += dt;
 
+        // Stall attribution: time every phase of the frame. The app's
+        // watchdog says a frame was long; this says which phase spent it
+        // (observed 2026-12-13: multi-second freezes with no app-level
+        // culprit — pad, update, cues, draw and present are each timed so
+        // the next report lands on the blocking call, not a guess).
+        const std::int64_t t_frame = now;
         const std::size_t count = pad.read(samples);
+        const std::int64_t t_pad = hui::sys::monotonic_us();
         const hui::InputFrame input =
             tracker.update(std::span<const hui::PadSample>(samples, count),
                            static_cast<std::uint64_t>(now));
+        const std::int64_t t_tracker = hui::sys::monotonic_us();
 
         hui::ui::Feedback feedback;
         app.update(input, dt, feedback);
+        const std::int64_t t_update = hui::sys::monotonic_us();
         for (const hui::audio::CueEvent &event : feedback.cues)
             sounds.play(mixer, event.set, event);
         if (feedback.rumble_strength > 0.0f)
             pad.rumble(feedback.rumble_strength, feedback.rumble_seconds);
+        const std::int64_t t_cues = hui::sys::monotonic_us();
 
         hui::ui::Canvas canvas{app.list(), fonts, 0, static_cast<float>(seconds)};
         app.draw(canvas, static_cast<float>(seconds));
+        const std::int64_t t_draw = hui::sys::monotonic_us();
 
         renderer.begin();
         renderer.backdrop(app.backdrop(static_cast<float>(seconds)));
         renderer.draw(app.list());
         renderer.present(0, display.width(), display.height());
         display.swap();
+        const std::int64_t t_present = hui::sys::monotonic_us();
+
+        const std::int64_t work_us = t_present - t_frame;
+        if (work_us > 150000)
+        {
+            hui::sys::log(
+                "[main] stall breakdown: total=%lld ms  pad=%lld  tracker=%lld  "
+                "update=%lld  cues=%lld  draw=%lld  present=%lld",
+                static_cast<long long>(work_us / 1000),
+                static_cast<long long>((t_pad - t_frame) / 1000),
+                static_cast<long long>((t_tracker - t_pad) / 1000),
+                static_cast<long long>((t_update - t_tracker) / 1000),
+                static_cast<long long>((t_cues - t_update) / 1000),
+                static_cast<long long>((t_draw - t_cues) / 1000),
+                static_cast<long long>((t_present - t_draw) / 1000));
+            // The log stream is buffered now (runtime_shims.c); freeze
+            // evidence must reach the volume even if the next frame dies.
+            std::fflush(stdout);
+        }
 
         // The launch picture stays until the first frame is on screen.
         if (!splash_released)
