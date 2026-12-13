@@ -74,16 +74,22 @@ reservations):
 
 ## Current state (2026-12-13)
 
-- Release [`01.000.001`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.001):
-  `PPSA99040.zip` (34,884,197 B, sha256
-  `2d36bbbca469385de06faffbf922d25c4345d935712c0c778023f5ff0d7f6394`),
-  tag on the `contentVersion` bump commit.
-- Listing PR [darkxex/ps5-homebrew-catalog#1776](https://github.com/darkxex/ps5-homebrew-catalog/pull/1776):
-  all checks pass (including `Validate submission`); awaiting maintainer
-  merge.
+- Release [`01.000.004`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.004):
+  `PPSA99040.zip` (37,595,245 B, sha256
+  `96356261e89422a52452d7370b6de9675a332c0309acc6f22617d6a63fca652c`),
+  tag on the `contentVersion` bump commit `2e3d95e`. This is the build with
+  the in-app update checker and the staged-apply crash fix (bounded heap
+  buffer) + streaming zip extract.
+- Update PR [darkxex/ps5-homebrew-catalog#1792](https://github.com/darkxex/ps5-homebrew-catalog/pull/1792):
+  bumps the listing `01.000.001 → 01.000.004` and renames it "Noble Quran
+  PS5" to match `titleName`; all checks pass (including `Validate
+  submission`). The name change is why the bot left it for a maintainer —
+  darkxex merges it by hand. The store serves 004 once that lands.
+- The first listing, [`01.000.001`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.001)
+  via PR [#1776](https://github.com/darkxex/ps5-homebrew-catalog/pull/1776),
+  is merged; it was the version the store served until #1792 merges.
 - `v1.0.0` remains the GitHub release with the `.ffpfsc` image +
-  `SHA256SUMS` for manual installs; it predates the post-release fixes
-  (touchpad search, bismillah layout, freeze fix) that `01.000.001` carries.
+  `SHA256SUMS` for manual installs.
 
 ## External references
 
