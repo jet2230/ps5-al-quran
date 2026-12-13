@@ -67,6 +67,11 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     load_settings();
     apply_settings();
 
+    // A previous session may have died mid-apply: the staging folder and
+    // its manifest survived, so finish the swap before the first frame.
+    // File work only -- no network, no UI.
+    updater_.resume_staged_apply();
+
     // Recitation: mp3 cache under the reader's data volume, streamed through
     // the mixer's first deck. A cache the volume refuses leaves the player
     // idle rather than taking the whole app down.
@@ -556,6 +561,8 @@ void App::rebuild_settings()
                         "by Zahir Ali  ·  jet2230@gmail.com  ·  Tanzil text  ·  Yasser "
                         "Ad-Dussary",
                         "v1.0", 4));
+    items.push_back(row("Software update", "New versions from the project's GitHub releases",
+                        updater_.status_text(), 5));
     settings_.set_items(items);
 }
 
@@ -681,6 +688,11 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
     case Screen::kSettings:
     {
+        // The update row's value is live: the check runs on a worker thread
+        // and the row is last, so its text is refreshed from the manager.
+        if (!settings_.items().empty())
+            settings_.item(static_cast<int>(settings_.items().size()) - 1).value =
+                updater_.status_text();
         const hui::ui::Event event = settings_.handle(input, feedback);
         if (event == hui::ui::Event::activated)
         {
@@ -704,6 +716,12 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             case 3:
                 cycle_translation_size();
                 feedback.play(hui::audio::Cue::slider);
+                break;
+            case 5:
+                // Check (or re-check) for a newer release; the row's value
+                // follows the worker through every phase.
+                updater_.start();
+                feedback.play(hui::audio::Cue::open);
                 break;
             default:
                 feedback.play(hui::audio::Cue::error);

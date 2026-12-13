@@ -55,6 +55,7 @@ RUNTIME_INPUTS := tools/rebuild-libc.sh \
 	$(wildcard tooling/native/*.cpp tooling/native/*.hpp) \
 	$(wildcard tooling/native/runtime/*.txt)
 HOST_UNIT_TEST := build/tests/quran_tests
+HOST_UPDATE_TEST := build/tests/update/update_tests
 SQLITE_HOST_DIR := .deps/sqlite-host/sqlite-amalgamation-3510100
 SQLITE_HOST_OBJ := $(SQLITE_HOST_DIR)/sqlite3.o
 
@@ -77,9 +78,10 @@ test-deps:
 	@printf '%s\n' '==> [test-deps] Fetching the pinned host-only GoogleTest source'
 	@bash tools/setup-test-dependencies.sh >/dev/null
 
-test-unit: $(HOST_UNIT_TEST)
+test-unit: $(HOST_UNIT_TEST) $(HOST_UPDATE_TEST)
 	@printf '%s\n' '==> [test-unit] Running host-native GoogleTest application tests'
 	@$(HOST_UNIT_TEST) $(GTEST_ARGS)
+	@$(HOST_UPDATE_TEST) $(GTEST_ARGS)
 
 $(HOST_UNIT_TEST): tests/test_quran.cpp src/quran/db.cpp src/quran/db.hpp \
 		src/quran/user_store.cpp src/quran/user_store.hpp \
@@ -100,6 +102,26 @@ $(HOST_UNIT_TEST): tests/test_quran.cpp src/quran/db.cpp src/quran/db.hpp \
 			$(SQLITE_HOST_OBJ) \
 			$(@D)/gtest-all.o \
 			$(HOST_TEST_LDFLAGS) -o $@
+
+# The update feature's pure modules (version compare, release scan, ZIP
+# reader) get their own host binary: no SQLite, no UI kit, just the modules
+# and the fixtures in tests/test_update.cpp.
+$(HOST_UPDATE_TEST): tests/test_update.cpp src/app/update_info.cpp src/app/update_info.hpp \
+		src/app/release_info.cpp src/app/release_info.hpp \
+		src/app/zip_extract.cpp src/app/zip_extract.hpp \
+		tools/setup-test-dependencies.sh | test-deps
+	@printf '%s\n' '==> [test-unit] Compiling the update-module host tests'
+	@mkdir -p -- $(@D)
+	@gtest=$$(bash tools/setup-test-dependencies.sh); \
+		$(HOST_CXX) -std=c++20 -O2 -pthread \
+			-isystem "$$gtest/googletest/include" -I"$$gtest/googletest" \
+			-c "$$gtest/googletest/src/gtest-all.cc" -o $(@D)/gtest-all.o; \
+		$(HOST_CXX) $(HOST_TEST_CXXFLAGS) -pthread -Isrc \
+			-isystem "$$gtest/googletest/include" \
+			tests/test_update.cpp src/app/update_info.cpp src/app/release_info.cpp \
+			src/app/zip_extract.cpp \
+			$(@D)/gtest-all.o \
+			$(HOST_TEST_LDFLAGS) -lz -o $@
 
 # The SQLite amalgamation is host-only: compiled as C, without the app's
 # strict C++ warning policy. The source zip is fetched by the pinned

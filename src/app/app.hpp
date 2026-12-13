@@ -8,6 +8,7 @@
 #include "app/palette.hpp"
 #include "app/reading.hpp"
 #include "app/recitation.hpp"
+#include "app/updater.hpp"
 #include "app/uthmani_text.hpp"
 #include "audio/cues.hpp"
 #include "audio/mixer.hpp"
@@ -108,6 +109,10 @@ class App
     ReadingView reading_;
     std::unique_ptr<UthmaniText> uthmani_;
     std::unique_ptr<RecitationPlayer> recitation_;
+    // The in-app update checker: GitHub release -> verified zip -> staged
+    // rename-swap onto /app0. The settings screen's "Software update" row
+    // drives it; a crash mid-apply is resumed at init.
+    UpdateManager updater_;
     // Triangle hold detection on the reading screen: tap pauses/resumes,
     // a hold of kTriangleHoldSeconds or more restarts the verse. The hold
     // accumulates per frame while the button is down; the restart latches
