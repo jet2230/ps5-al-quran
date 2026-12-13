@@ -105,7 +105,12 @@ $(HOST_UNIT_TEST): tests/test_quran.cpp src/quran/db.cpp src/quran/db.hpp \
 			$(HOST_TEST_LDFLAGS) -o $@
 
 # The SQLite amalgamation is host-only: compiled as C, without the app's
-# strict C++ warning policy.
+# strict C++ warning policy. The source zip is fetched by the pinned
+# bootstrapper below so a clean checkout (CI) provisions it on demand.
+$(SQLITE_HOST_DIR)/sqlite3.c:
+	@printf '%s\n' '==> [test-deps] Fetching the pinned host SQLite amalgamation'
+	@bash tools/setup-sqlite-host.sh >/dev/null
+
 $(SQLITE_HOST_OBJ): $(SQLITE_HOST_DIR)/sqlite3.c
 	@mkdir -p -- $(@D)
 	@$(HOST_CXX) -x c -O2 -c $< -o $@
