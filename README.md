@@ -43,10 +43,12 @@ GPL-3.0-or-later.
 | ✕ | Select / open; on the Mushaf: cycle the repeat mode |
 | ○ | Back |
 | L2 / R2 | Previous / next ayah |
-| △ | Recitation: play / pause from the current verse |
+| △ | Recitation: tap to play / pause; hold to restart the verse |
 | □ | Bookmark |
 | Left stick | Scroll; D-pad for fine steps |
+| Right stick | Glide through verses (up / down) |
 | L1 / R1 | Previous / next surah |
+| Touchpad | Open / close search |
 | Options | Settings (theme on the Mushaf) |
 
 ## Building
@@ -88,6 +90,19 @@ If the title suddenly stops launching after transfers, look at
 `[SKIP] mount/register retry limit reached (2/2)` line means the shell lost
 `/user/app/PPSA99040/mount.lnk` (a 32-byte file holding the install folder
 path). Recreate that directory and link, then launch again.
+
+## Releases
+
+- `v1.0.0` — the first GitHub release: the `.ffpfsc` image + `SHA256SUMS`
+  for manual / ShadowMount installs.
+- `01.000.001` — the store release: the app `.zip` only (the sole format
+  the ProsperoStore catalog accepts), carrying the post-release fixes
+  (touchpad search, silent search, bismillah layout, freeze fix, UI-sound
+  manifests). Tagged with the catalog content version by design.
+
+The listing + publishing procedure lives in
+[docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was
+submitted 2026-12-13 as [darkxex/ps5-homebrew-catalog#1776](https://github.com/darkxex/ps5-homebrew-catalog/pull/1776).
 
 ## Data sources and licences
 

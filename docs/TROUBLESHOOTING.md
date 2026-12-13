@@ -909,6 +909,13 @@ at that verse, and the return point stays the Mushaf.
 Tests: four new unit tests (numeric ordering, direct reference, blank /
 out-of-range, name and text) run against the bundled assets/quran.db.
 
+**Superseded (builds Q/R, then S, 2026-12-13).** The hand-rolled keyboard
+and the R3 binding described above were replaced: Screen::kSearch now uses
+the kit's standard SearchField + Keyboard components (QuranSearch stays the
+provider), the touchpad click opens/closes search (build S), and the search
+screen is silent — no pad rumble on the field or keyboard. R3 no longer
+does anything search-related.
+
 ### snd0 update (2026-12-13, session 16) — now a console-wide symptom
 
 Zakir reports the selection sound is dead for EVERY app, not just Al-Quran,
@@ -921,6 +928,22 @@ REBOOT is the discriminating test: sound returning after a clean boot (for
 any app) confirms console state and clears my file of suspicion; a title
 still silent while others work would re-open the bitstream question. Do the
 reboot + re-jailbreak, then re-test the Al-Quran selection sound.
+
+### Correction (2026-12-13, session 17) — not console-wide; app-specific
+
+The stuck-console theory is retired. Zakir's follow-up test (verbatim): "i
+had to quit evo pro propelry for the main maneu audio to work again, but
+the quran icon audio still does not work, other icon apps audio works
+fine." Two separate things: the main-menu audio came back only after
+quitting EvoPro properly — EvoPro was interfering with the audio path, not
+our snd0 — and once that was done, OTHER icon apps' selection sounds worked
+while Al-Quran's stayed silent. The Shell's ATRAC playback is therefore
+healthy; the silence is specific to OUR snd0.at9, which re-opens the
+at9enc.py bitstream as the prime suspect (its uniform frame sync `26 4d 53
+e0` vs the known-good references' varying headers `2e cd c1 e1` / `1d cd 01
+e1`). Moot for the release: snd0.at9 was removed from the v1.0.0 package
+entirely — icon audio is optional, and the icon + all in-app audio ship and
+work.
 
 ## Seventeenth test (2026-12-13) — fast-scroll freeze: dead watchdog, write storm, new instrumentation (build P)
 
@@ -971,3 +994,80 @@ Honest status: the freeze cause is NOT proven — the dead watchdog meant zero
 frame-time evidence during the episode. Build P removes the one demonstrated
 per-step pathology (the fsync-bound write storm) and instruments every
 remaining hypothesis. If it recurs, app.log will name the layer.
+
+## Eighteenth test (2026-12-13) — post-release batch: touchpad search, silent search, bismillah overlap, sfx manifests (build S)
+
+**Confirmed on TV.** The v1.0.0 follow-up batch (commit 50c6a77): "yes allis
+working fine" — touchpad search + legend, silent search screen, bismillah
+layout, sound manifests.
+
+What changed:
+
+- Search moved from R3 to the touchpad click (open/close toggle); the legend
+  gained a touchpad "Search" row and the right stick was relabelled "Verse
+  glide" (reading.cpp kRows, app.cpp Action::touch).
+- The search screen no longer rumbles the pad: SearchField + Keyboard
+  style.sounds.rumble = 0 — the kit rumbles on focus/keys by default; the
+  settings lists already used this pattern.
+- Bismillah overlap FIXED — root cause found: verse blocks drew at
+  `block.top - scroll_` while the bismillah and the clip live in body-content
+  space, so the first verse of every surah drew 216 px high, clipped and
+  under the bismillah. Both draw sites (the draw() cull and draw_block())
+  now map through layout_.body_top; step navigation lands verses visibly
+  instead of off-clip.
+- Search pick safety: a recent-query row (tag 0, empty detail) could index
+  search_hits_[0] with an empty/stale list — only real hits (non-empty
+  detail, tag < size) open a verse now.
+- Sound-bank manifests: the log showed the bank loading 0 files — opendir on
+  the app volume answers empty while the files are there, so every UI cue
+  fell back to a synthesised tone. build.sh now writes index.txt per sound
+  set (glass, paper); the bank reads the manifest before listing. dist = 99
+  files.
+- Frame-loop stall attribution added (main.cpp): any frame whose work exceeds
+  150 ms logs a per-phase breakdown (pad / tracker / update / cues / draw /
+  present). This instrument caught the freeze root cause below.
+
+**Reported during the same session:** the triangle button sometimes slow to
+react while recitation audio plays; the app froze while pause/resuming;
+changing chapters back and forth froze as well.
+
+## Nineteenth test (2026-12-13) — freeze root cause: unbuffered log syscalls (build T)
+
+**Confirmed on TV.** "perfect" — the freezes are gone after the buffering fix.
+
+### Evidence
+
+Build S's stall breakdown caught 29 stalls in one session. The big ones
+(0.9 s – 18.7 s) all landed in the PRESENT phase — but the driver's own
+present-perf counters said flip/vblank = 0.003 ms, so the GPU was never the
+bottleneck. Every big stall sat right after a driver diagnostic dump: the GL
+driver prints ~13 lines every 10 000 draw-prepares (PS5_DRAW_PROFILE in
+ps5_screen.c), from inside the render loop, on the main thread.
+
+The cost multiplier was ours: runtime_shims.c had stdout/stderr UNBUFFERED
+(_IONBF) — every log line was an immediate write() syscall on the /app0
+volume. That explains every symptom:
+
+- Pause/resume freeze + slow triangle: the "[recitation] toggle -> pause"
+  log fires synchronously from App::update on the main thread.
+- Chapter-switch freeze: position persist + logging on the same volume.
+- Random present-phase stalls: the driver's periodic dump inside the render
+  loop.
+- The ~0.9–1.9 s UPDATE stalls: the frame-stall watchdog's own log cascading
+  into the next frame.
+
+### The fix
+
+- runtime_shims.c: setvbuf _IONBF -> _IOFBF 32768 on stdout + stderr, so the
+  driver spam and app logs batch into one syscall per 32 KiB. Trade-off: up
+  to 32 KiB of the newest log lost on a hard kill; catchReturnFromMain()
+  still flushes, and the stall report force-flushes stdout (main.cpp).
+- Verified: clean build, 16/16 unit tests, deployed build T (eboot sha
+  0e6cfda3...4b9db7; the "stall breakdown" string is present in the binary).
+
+Honest status: the per-write cost of the volume was inferred, not measured
+directly (an fs probe showed 262 KB in 12 ms — large writes are fast; the
+small-write behaviour differs). What is proven: the stalls moved into the
+buffered streams' callers, the GPU was never blocked (0.003 ms flip), and
+the user-confirmed freezes stopped. If anything recurs, the breakdown line
+names the phase and the flush guarantees it is on disk.

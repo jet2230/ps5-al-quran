@@ -5,7 +5,9 @@ Every application or package build creates and validates
 `-OutputFormat` selections:
 
 All formats remain available for local development. Tagged GitHub Releases
-attach only the complete compressed `.ffpfsc` image and its `SHA256SUMS`.
+attach the complete compressed `.ffpfsc` image and its `SHA256SUMS` — except
+store releases, which attach the app `.zip` only (the sole format the
+ProsperoStore catalog accepts; see [STORE_RELEASE.md](STORE_RELEASE.md)).
 
 | Make target / selection | Additional output | Packaging tool |
 | --- | --- | --- |
