@@ -37,6 +37,16 @@ GPL-3.0-or-later.
   mapping, continuous playback, auto-advance across surahs, an
   intelligent local cache, and graceful handling of missing files or a
   dead network.
+- **Word-by-word recitation highlight.** The verse being recited lights
+  up word by word in the accent colour, shaped and wrapped like the rest
+  of the Mushaf. Timings are measured, not guessed: every one of the
+  6,236 ayahs of the Yasser Ad-Dussary recitation was force-aligned
+  offline (Whisper large-v3 word timestamps against the Uthmani text) and
+  shipped as a per-reciter sync pack with a per-ayah size-and-hash drift
+  guard, so a re-recorded file can never mis-light a verse. Reciters
+  without a pack fall back to character-weighted estimates, the last word
+  stays lit until the reciter's final syllable, and the page only turns
+  when the audio has truly finished.
 - **DualSense all the way down.** X select, O back, L2/R2 ayah, Triangle
   verse actions, Square bookmark, Options settings — visible focus,
   sofa-distance legibility, no mouse dependency.
@@ -154,7 +164,8 @@ src/quran/    SQLite data layer (QuranDb, UserStore)
 src/app/      reading view, screens, palette, UthmaniText shaper
 src/runtime/  fcntl/netdb shims for the sandboxed title
 tests/        host-side GoogleTest suite for the data layer
-tools/        build, DB generation, HTTP deploy, console controllers
+tools/        build, DB generation, HTTP deploy, console controllers,
+              recitation audio download / alignment / sync-pack
 ui-kit/       kit overrides and patches applied on top of the pinned kit
 data/         Tanzil sources (text, XML, metadata, translation)
 assets/       quran.db, fonts, UI sounds, licences
