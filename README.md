@@ -1,9 +1,9 @@
 # Al-Quran — The Noble Quran
 
 A native PS5 homebrew Mushaf: the complete Noble Quran for the couch —
-604 Madina pages, Uthmani text shaped glyph-perfect at 4K, English
-translation under every ayah, bookmarks, last-position resume, and
-Yasser Ad-Dussary recitation. Built for 3840×2160 @ 60 FPS and the
+604 Madina pages, Uthmani text shaped glyph-perfect at 4K, translation
+in 114 languages under every ayah, bookmarks, last-position resume, and
+recitation by fifteen qaris. Built for 3840×2160 @ 60 FPS and the
 DualSense, styled after the reading philosophy of Quran.com but designed
 as a digital Mushaf, not a media player.
 
@@ -16,22 +16,27 @@ GPL-3.0-or-later.
   6,236 ayahs — validated at build time against the source XML and the
   Madina metadata (604 pages, 30 juz). No regenerated or "AI-corrected"
   text anywhere; the dataset is immutable and shipped offline in SQLite.
-- **Sahih International translation** under every ayah, aligned ayah by
-  ayah, extensible to more translations.
+- **114 translation languages.** Sahih International ships bundled; the
+  rest download in-app from the language registry and render in their
+  own script — Urdu, Bengali, Hindi, Tamil, Malayalam, Thai, Amharic,
+  Dhivehi, Chinese, Japanese, Korean, Persian and more — each on a
+  dedicated script face, with CJK wrapping and ﷲ ligature handling.
 - **True Uthmani shaping.** KFGQPC HafsEx1 Uthmanic Script shaped with
   HarfBuzz (GSUB joining + GPOS positioning) and rasterised into a
   runtime SDF atlas — no clipped diacritics, no broken ligatures, crisp
-  at 1080p and 4K.
+  at 1080p and 4K; the same pipeline shapes every translation script on
+  its own bundled face, so no pack ever falls back to question marks.
 - **A Mushaf, not a player.** Surah headings, ayah end markers, juz and
   page metadata, bismillah, dark and light reading themes, generous
   whitespace, and a home screen with Continue Reading.
 - **Complete navigation.** All 114 surahs, 30 juz, real Madina pages,
   ayah jump, search, bookmarks, reading history, and a persisted last
   position that survives reboots.
-- **Recitation.** Streaming-first ayah audio (Yasser Ad-Dussary,
-  everyayah.com) with verified URL mapping, continuous playback,
-  auto-advance across surahs, an intelligent local cache, and graceful
-  handling of missing files or a dead network.
+- **Recitation.** Streaming-first ayah audio from fifteen reciters
+  (everyayah.com), switchable from the Mushaf, with verified URL
+  mapping, continuous playback, auto-advance across surahs, an
+  intelligent local cache, and graceful handling of missing files or a
+  dead network.
 - **DualSense all the way down.** X select, O back, L2/R2 ayah, Triangle
   verse actions, Square bookmark, Options settings — visible focus,
   sofa-distance legibility, no mouse dependency.
@@ -41,15 +46,15 @@ GPL-3.0-or-later.
 | Input | Action |
 | --- | --- |
 | ✕ | Select / open; on the Mushaf: cycle the repeat mode |
-| ○ | Back |
+| ○ | Back; hold to exit |
 | L2 / R2 | Previous / next ayah |
 | △ | Recitation: tap to play / pause; hold to restart the verse |
 | □ | Bookmark |
 | Left stick | Scroll; D-pad for fine steps |
-| Right stick | Glide through verses (up / down) |
+| Right stick | Glide through verses (up / down); click for reciters |
 | L1 / R1 | Previous / next surah |
 | Touchpad | Open / close search |
-| Options | Settings (theme on the Mushaf) |
+| Options | Quick settings |
 
 ## Building
 
@@ -95,14 +100,22 @@ path). Recreate that directory and link, then launch again.
 
 - `v1.0.0` — the first GitHub release: the `.ffpfsc` image + `SHA256SUMS`
   for manual / ShadowMount installs.
-- `01.000.001` — the store release: the app `.zip` only (the sole format
-  the ProsperoStore catalog accepts), carrying the post-release fixes
-  (touchpad search, silent search, bismillah layout, freeze fix, UI-sound
-  manifests). Tagged with the catalog content version by design.
+- `01.000.001` — the first store release: the app `.zip` only (the sole
+  format the ProsperoStore catalog accepts), carrying the post-release
+  fixes (touchpad search, silent search, bismillah layout, freeze fix,
+  UI-sound manifests). Tagged with the catalog content version by design.
+- `01.000.004` — the in-app update checker, the staged-apply crash fix
+  and streaming zip extraction.
+- `01.000.005` — every translation pack renders: per-script faces,
+  multi-script shaping, CJK wrapping, ligature expansion.
+- `langpacks-v1` — pre-release carrying the language registry and the
+  114 translation packs the in-app downloader fetches.
 
 The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was
-submitted 2026-12-13 as [darkxex/ps5-homebrew-catalog#1776](https://github.com/darkxex/ps5-homebrew-catalog/pull/1776).
+submitted 2026-12-13 as [darkxex/ps5-homebrew-catalog#1776](https://github.com/darkxex/ps5-homebrew-catalog/pull/1776),
+and update PR [#1792](https://github.com/darkxex/ps5-homebrew-catalog/pull/1792)
+rolls the store from 01.000.001 to 01.000.005.
 
 ## Data sources and licences
 
@@ -110,10 +123,16 @@ submitted 2026-12-13 as [darkxex/ps5-homebrew-catalog#1776](https://github.com/d
   Uthmani v1.1 and `quran-data.xml` (Madina pagination, juz, ruku',
   sajdah), per the Tanzil text licence.
 - **English translation** — Sahih International, via Tanzil.
-- **Recitation** — Yasser Ad-Dussary, [everyayah.com](https://everyayah.com).
+- **Other translations** — 114 language packs from the Tanzil
+  translation set, fetched on demand from the `langpacks-v1` release.
+- **Recitation** — fifteen reciters from [everyayah.com](https://everyayah.com).
 - **Font** — KFGQPC HafsEx1 Uthmanic Script (`Hafs.ttf`), King Fahd
   Glorious Quran Complex; redistribution permitted by its licence
   (exported to `assets/licenses/KFGQPC-Hafs-LICENSE.txt`).
+- **Translation script typefaces** — Noto Sans (Bengali, Devanagari,
+  Tamil, Malayalam, Thai, Ethiopic, Thaana) and CJK subsets for
+  Chinese, Japanese and Korean, SIL Open Font License 1.1; licence
+  texts in `assets/licenses/`.
 - **UI kit** — [ps5-homebrew-ui](https://github.com/sainsaji/ps5-homebrew-ui)
   (GPL-3.0-or-later), pinned at `47f4b98`.
 
