@@ -70,19 +70,18 @@ while read -r id folder; do
 
     log "[$id] downloading audio ..."
     python3 "$REPO/tools/audio_download.py" --root "$AUDIO_ROOT" \
-        --db "$REPO/assets/quran.db" --reciters "$id" >>"$LOG" 2>&1 \
+        --db "$REPO/assets/quran.db" --reciters "$id" \
         || log "[$id] download step exited nonzero; aligner will report gaps"
 
     log "[$id] aligning timings ..."
     python3 "$REPO/tools/audio_align.py" --root "$AUDIO_ROOT" \
         --db "$REPO/assets/quran.db" --reciter "$id" --folder "$folder" \
-        --out "$ALIGN_ROOT" >>"$LOG" 2>&1 \
+        --out "$ALIGN_ROOT" \
         || log "[$id] align step exited nonzero; pack step will score what exists"
 
     log "[$id] writing sync pack ..."
     (cd "$REPO" && python3 tools/audio_pack.py --reciter "$id" --folder "$folder" \
-        --align "$ALIGN_ROOT" --audio "$AUDIO_ROOT" --out "$REPO/assets/sync" \
-        >>"$LOG" 2>&1) || log "[$id] pack step exited nonzero"
+        --align "$ALIGN_ROOT" --audio "$AUDIO_ROOT" --out "$REPO/assets/sync") || log "[$id] pack step exited nonzero"
     log "[$id] complete"
 done <<< "$RECITERS"
 

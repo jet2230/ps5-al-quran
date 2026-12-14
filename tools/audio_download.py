@@ -51,6 +51,23 @@ RECITERS = [
 MANIFEST_FIELDS = ("verse", "bytes", "sha256")
 
 
+def bar_line(reciter_id, done, total, bytes_done, elapsed):
+    """One progress line: block bar, percent, speed and ETA.
+
+    Periodic plain lines (not a \\r redraw) so the same output stays
+    readable in the pipeline log file as well as on the terminal.
+    """
+    filled = int(done * 24 / total) if total else 0
+    bar = "#" * filled + "-" * (24 - filled)
+    mb = bytes_done / 1048576
+    rate = mb / elapsed if elapsed > 0 else 0.0
+    remaining = total - done
+    eta = remaining / (done / elapsed) if elapsed > 0 and done else 0
+    eta_s = f"{int(eta // 60)}m{int(eta % 60):02d}s" if eta else "--"
+    return (f"[{reciter_id}] [{bar}] {done}/{total} ({done * 100 // max(total, 1)}%) "
+            f"{mb:.0f} MB @ {rate:.1f} MB/s ETA {eta_s}")
+
+
 def verse_counts(db_path):
     """Ayah count per surah, from the reading database (sura/aya columns)."""
     rows = sqlite3.connect(db_path).execute(
@@ -121,6 +138,8 @@ def download_reciter(reciter_id, folder, counts, root, workers, log):
 
     lock = threading.Lock()
     done = 0
+    bytes_done = 0
+    run_started = time.time()
     errors = []
 
     def work(item):
@@ -140,8 +159,10 @@ def download_reciter(reciter_id, folder, counts, root, workers, log):
             with lock:
                 rows[verse] = (size, digest)
                 done += 1
-                if done % 250 == 0:
-                    log(f"[{reciter_id}] {done}/{len(todo)} fetched")
+                bytes_done += size
+                if done % 100 == 0:
+                    log(bar_line(reciter_id, done, len(todo), bytes_done,
+                                 time.time() - run_started))
                 # Flush the manifest mid-run, not just at the end: a crash or
                 # a power cut mid-reciter must leave resume state behind, so
                 # the next run skips everything already on disk instead of
