@@ -109,6 +109,10 @@ path). Recreate that directory and link, then launch again.
   and streaming zip extraction.
 - `01.000.005` — every translation pack renders: per-script faces,
   multi-script shaping, CJK wrapping, ligature expansion.
+- `01.000.005-image` — companion pre-release: the compressed `.ffpfsc`
+  image + `SHA256SUMS` for manual installs. Every version ships as this
+  pair with its store release; the store zip stays the release's only
+  installable file.
 - `langpacks-v1` — pre-release carrying the language registry and the
   114 translation packs the in-app downloader fetches.
 

@@ -179,6 +179,8 @@ ffpfsc: app
 	rm -f "dist/$${title}.ffpfsc"; \
 	"$$runner" pack folder --no-adjust-output-file-extension --version PS5 --verify \
 		"dist/$${title}_noblequranps5" "dist/$${title}.ffpfsc"
+	@title=$$(python3 -c 'import json; print(json.load(open("sce_sys/param.json"))["titleId"])'); \
+	cd dist && sha256sum "$${title}.ffpfsc" > SHA256SUMS
 
 deploy:
 	@printf '%s\n' '==> [deploy] Building and publishing the selected app output over FTP'
