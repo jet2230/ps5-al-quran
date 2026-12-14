@@ -1,12 +1,13 @@
 # Build output formats
 
 Every application or package build creates and validates
-`dist/<TITLE_ID>/`. Every version ships as a pair: the store release
-(tag = the content version) attaches the app `.zip` only — the sole
-format the ProsperoStore catalog accepts — and a companion pre-release
-tagged `<version>-image` attaches the complete compressed `.ffpfsc`
-image and its `SHA256SUMS` for manual installs (see
-[STORE_RELEASE.md](STORE_RELEASE.md)).
+`dist/<TITLE_ID>/`. Every version ships as one release: the store
+release (tag = the content version) carries the app `.zip` — the file
+the ProsperoStore catalog record names — plus the complete compressed
+`.ffpfsc` image and its `SHA256SUMS` for manual installs (see
+[STORE_RELEASE.md](STORE_RELEASE.md)). The catalog resolves the artifact
+by the record's asset name, so the extra image does not interfere with
+validation; the in-app updater reads only the zip.
 
 | Make target / selection | Additional output | Packaging tool |
 | --- | --- | --- |

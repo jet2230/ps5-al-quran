@@ -34,17 +34,16 @@ downloads straight from that release. The catalog never hosts files itself.
    `param.json` is not embedded in it).
 4. Zip the app folder:
    `cd dist && zip -qr PPSA99040.zip PPSA99040_noblequranps5`
-5. Publish the release with the zip as its only asset:
-   `gh release create <tag> dist/PPSA99040.zip --title "Noble Quran PS5 <tag>" --notes-file notes.md`
-   The notes become the store's release notes: short headings and bullet
-   lists; images, links and HTML are not carried over.
-6. Publish the companion image release for the same version —
-   `gh release create <tag>-image --prerelease dist/PPSA99040.ffpfsc
-   dist/SHA256SUMS` (`make ffpfsc` builds both, checksum included). The
-   catalog rejects a store release carrying several installable files,
-   and a pre-release stays out of `releases/latest`, which the in-app
-   updater polls for the zip.
-7. Update the catalog record and open the PR (below).
+5. Publish the release with the zip as the catalog's artifact, plus the
+   compressed `.ffpfsc` image and its `SHA256SUMS` for manual installs:
+   `gh release create <tag> dist/PPSA99040.zip dist/PPSA99040.ffpfsc
+   dist/SHA256SUMS --title "Noble Quran PS5 <tag>" --notes-file notes.md`
+   (`make ffpfsc` builds the image and the checksums). The catalog
+   resolves the artifact by the record's asset name, so the image rides
+   along; the zip stays the only file the record names. The notes become
+   the store's release notes: short headings and bullet lists; images,
+   links and HTML are not carried over.
+6. Update the catalog record and open the PR (below).
 
 ## The catalog record
 
