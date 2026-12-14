@@ -58,8 +58,9 @@ void estimate_word_spans(const std::string &arabic, float duration_s, std::vecto
 // Measured spans win when the verse carries them confidently (score >= 0.8)
 // and the audio on the console is the aligned audio (cached_bytes matching
 // the pack, or -1 when the caller cannot tell); otherwise the estimate takes
-// over from the same duration. Trailing silence after the last word is not a
-// word: it highlights nothing.
+// over from the same duration. Past the last word's end the last word stays
+// lit until the verse changes, so the trailing silence never reads as a dead
+// highlight.
 int recited_word(const SyncVerse *verse, const std::string &arabic, float pos_s,
                  std::int64_t cached_bytes);
 

@@ -253,6 +253,13 @@ void RecitationPlayer::play(int surah, int ayah)
     eof_pending_ = false;
     fetch_failures_ = 0;
     state_ = State::kLoading;
+    // A new verse is a new audio clock. Without this the position keeps
+    // counting the previous verse's frames, lands past the new verse's last
+    // measured word and the word highlight silently dies on every auto
+    // advance (seen on hardware, 2026-12-14).
+    frames_written_.store(0, std::memory_order_relaxed);
+    frames_discarded_.store(0, std::memory_order_relaxed);
+    eof_decode_done_ = false;
     hui::sys::log("[recitation] play %d:%d (generation %llu)", surah, ayah,
                   static_cast<unsigned long long>(generation_));
 }
@@ -353,6 +360,7 @@ void RecitationPlayer::stop_locked()
     target_ = Target{};
     next_ = Target{};
     eof_pending_ = false;
+    eof_decode_done_ = false;
     // Bump the generation so a decode wait or ring feed in flight for the
     // old target sees the change and aborts. Without it, a stop during
     // kLoading left the decode thread waiting for a file that would still
@@ -377,6 +385,17 @@ void RecitationPlayer::update(float /*dt*/)
         if (eof_pending_)
         {
             eof_pending_ = false;
+            surah = target_.surah;
+            ayah = target_.ayah;
+            due = surah != 0;
+        }
+        else if (eof_decode_done_ && state_ == State::kPlaying && ring_.available() == 0)
+        {
+            // The file decoded but its last samples are still in the ring:
+            // advance at playback end, not decode end, so the page never
+            // leads the reciter.
+            eof_decode_done_ = false;
+            eof_pending_ = true;
             surah = target_.surah;
             ayah = target_.ayah;
             due = surah != 0;
@@ -725,6 +744,10 @@ void RecitationPlayer::download_loop()
 void RecitationPlayer::decode_loop()
 {
     std::uint64_t session_generation = 0;
+    // Did the previous decoder pass end at the file's end (vs failed)? A
+    // finished verse stays parked until the reader moves on; a failed one
+    // still retries.
+    bool session_completed = false;
 
     while (!stop_)
     {
@@ -746,13 +769,20 @@ void RecitationPlayer::decode_loop()
             std::lock_guard<std::mutex> lock(mutex_);
             if (!eof_pending_ || repeat_ != Repeat::kAyah)
             {
-                session_generation = 0;
+                // Keep the generation for a finished session: zeroing it made
+                // this loop re-decode the same verse every poll, refill the
+                // ring and loop the verse forever (seen on hardware,
+                // 2026-12-14: every verse repeated with repeat off). Failed
+                // sessions still zero it so they get retried.
+                if (!session_completed)
+                    session_generation = 0;
                 std::this_thread::sleep_for(kPoll);
                 continue;
             }
             eof_pending_ = false;
         }
         session_generation = target.generation;
+        session_completed = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (target.generation != decode_attempt_generation_)
@@ -1037,6 +1067,7 @@ void RecitationPlayer::decode_loop()
             break;
         if (session_done)
         {
+            session_completed = true;
             hui::sys::log("[recitation] EOF %03d%03d", target.surah, target.ayah);
             std::lock_guard<std::mutex> lock(mutex_);
             // Only an active recitation advances: a stop (generation bump)
@@ -1044,9 +1075,11 @@ void RecitationPlayer::decode_loop()
             // next verse against the reader's will.
             if (generation_ == target.generation)
             {
-                eof_pending_ = true;
-                if (state_ == State::kPlaying)
-                    state_ = State::kLoading;
+                // Decode end is not playback end: the ring still holds up to
+                // ~1.4 s of unplayed audio, and advancing here jumped the
+                // page ahead of the reciter (owner, 2026-12-14). update()
+                // fires the advance once the ring drains to silence.
+                eof_decode_done_ = true;
             }
         }
     }

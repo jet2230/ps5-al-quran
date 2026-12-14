@@ -602,7 +602,8 @@ TEST(SyncPackTest, RecitedWordPrefersMeasuredSpansAndRespectsTheDriftGuard)
     verse.words = {SyncWord{0, 500}, SyncWord{500, 2000}};
     EXPECT_EQ(recited_word(&verse, "aa b", 0.2f, 100), 0);
     EXPECT_EQ(recited_word(&verse, "aa b", 1.0f, 100), 1);
-    EXPECT_EQ(recited_word(&verse, "aa b", 2.5f, 100), -1); // trailing silence
+    // Trailing silence keeps the last word lit until the verse changes.
+    EXPECT_EQ(recited_word(&verse, "aa b", 2.5f, 100), 1);
     // A different file on the console: the measured spans are not the aligned
     // audio's, so the estimate takes over (3-of-4 code points -> word 0 at 1 s).
     EXPECT_EQ(recited_word(&verse, "aa b", 1.0f, 999), 0);

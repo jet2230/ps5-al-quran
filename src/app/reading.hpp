@@ -134,7 +134,10 @@ class ReadingView
   private:
     struct Layout
     {
-        float column_left = 300.0f;
+        // The column runs to the left safe margin: the left third of the TV
+        // sat empty beside the verses (owner's ask, 2026-12-14), and the
+        // right edge stops before the button legend at x 1664.
+        float column_left = 96.0f;
         float column_right = 1620.0f;
         float body_top = 216.0f;
         float body_bottom = 1006.0f;

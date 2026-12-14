@@ -237,6 +237,9 @@ class RecitationPlayer
     Repeat repeat_ = Repeat::kNone;
     bool stop_ = false;
     bool eof_pending_ = false;
+    // Decode reached the file's end but the ring still holds unplayed audio:
+    // the advance fires when the ring drains, not here (see update()).
+    bool eof_decode_done_ = false;
     std::uint64_t generation_ = 0;
     // The download thread's view of the current target's fetch: how many
     // times in a row it failed, and for which generation. Three failures in

@@ -854,13 +854,19 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
         for (const std::string &word : words)
             total += font->measure(word, settings_.arabic_size) + space_width;
         total -= space_width;
+        // pen is the RIGHT edge of the word being drawn: Arabic reads
+        // right-to-left, so each word's right edge sits one (width + space)
+        // left of the previous one. Align::left would put the word's LEFT
+        // edge at pen and let a wider following word slide back over the
+        // previous one (seen on hardware, 2026-12-14: رَبِّ and الْعَالَمِينَ
+        // piled on each other because the latter is far wider).
         float pen = centre_x + total * 0.5f;
         for (const std::string &word : words)
         {
             const float width = font->measure(word, settings_.arabic_size);
             hui::ui::text(list, fonts_->regular, word, pen, baseline, settings_.arabic_size,
                           verse_word == current_word ? palette_.accent : palette_.arabic,
-                          hui::gfx::Align::left);
+                          hui::gfx::Align::right);
             pen -= width + space_width;
             ++verse_word;
         }

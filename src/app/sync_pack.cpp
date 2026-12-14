@@ -198,12 +198,21 @@ int recited_word(const SyncVerse *verse, const std::string &arabic, float pos_s,
     if (measured)
     {
         std::size_t index = 0;
-        return spans_contain(verse->words, pos_ms, &index) ? static_cast<int>(index) : -1;
+        if (spans_contain(verse->words, pos_ms, &index))
+            return static_cast<int>(index);
+        // Trailing silence keeps the last word lit until the player moves on
+        // to the next verse (owner's ask, 2026-12-14): a dark gap after the
+        // final word read as "the highlight stopped".
+        return pos_ms >= verse->words.back().end_ms ? static_cast<int>(verse->words.size() - 1)
+                                                    : -1;
     }
     std::vector<SyncWord> spans;
     estimate_word_spans(arabic, verse->dur_ms / 1000.0f, &spans);
     std::size_t index = 0;
-    return spans_contain(spans, pos_ms, &index) ? static_cast<int>(index) : -1;
+    if (spans_contain(spans, pos_ms, &index))
+        return static_cast<int>(index);
+    return !spans.empty() && pos_ms >= spans.back().end_ms ? static_cast<int>(spans.size() - 1)
+                                                           : -1;
 }
 
 } // namespace alquran
