@@ -23,8 +23,16 @@ namespace
 constexpr float kRasterSize = 96.0f;
 constexpr float kRasterRange = 4.0f;
 constexpr std::uint32_t kAtlasStart = 2048;
-constexpr std::uint32_t kAtlasMax = 4096;
+// The CJK packs add a few thousand full-em glyphs per language; 8192 squared
+// (64 MB of distance field) covers one CJK language plus Arabic and Indic
+// with room to spare. Beyond it the shelf packer reports full and the few
+// tail glyphs draw blank, which is the same degradation as before.
+constexpr std::uint32_t kAtlasMax = 8192;
 constexpr int kGutter = 1;
+
+// The face sentinel for Arabic groups: shaped through to_logical + Hafs,
+// not through a SystemFonts face index.
+constexpr std::int8_t kArabicGroup = -2;
 
 // The kit joins Arabic into Presentation Forms before handing a run over;
 // Hafs shapes from base letters, so each form maps back to the letters it
@@ -156,6 +164,50 @@ bool arabic_space(char32_t c)
            (c >= 0xFE70 && c <= 0xFEFF);
 }
 
+// The non-Arabic scripts the translation packs use: Thaana (Dhivehi),
+// Devanagari and Bengali, Tamil, Malayalam, Thai, Ethiopic (Amharic) and the
+// CJK blocks the zh/ja/ko packs draw from — plus the zero-width joiners and
+// bidi marks that ride inside those runs (HarfBuzz drops the ZW ignorables
+// itself; LRM/RLM and unmapped code points end as glyph 0, which the layout
+// skips).
+bool script_space(char32_t c)
+{
+    return (c >= 0x0780 && c <= 0x07CF) || (c >= 0x0900 && c <= 0x09FF) ||
+           (c >= 0x0B80 && c <= 0x0BFF) || (c >= 0x0D00 && c <= 0x0D7F) ||
+           (c >= 0x0E00 && c <= 0x0E7F) || (c >= 0x1200 && c <= 0x139F) ||
+           (c >= 0x200B && c <= 0x200F) || (c >= 0x2500 && c <= 0x254F) ||
+           (c >= 0x3000 && c <= 0x303F) || (c >= 0x3040 && c <= 0x30FF) ||
+           (c >= 0x3130 && c <= 0x318F) || (c >= 0x3400 && c <= 0x4DBF) ||
+           (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) ||
+           (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE50 && c <= 0xFE5B) ||
+           (c >= 0xFF00 && c <= 0xFFEF);
+}
+
+// Ligature presentation forms whose single glyph Hafs does not carry: the
+// Urdu, Pashto, Sindhi and Uyghur packs type "Allah", "Muhammad" and the
+// salutation as these forms, and they used to shape to nothing — blank words
+// in the middle of a verse (observed 2026-12-14). Each expands to the
+// logical letters of the words it stands for, space separated where the
+// words are separate, which HarfBuzz shapes on Hafs like any other text.
+const char32_t *ligature_expansion(char32_t c)
+{
+    // U+FDF2 ﷲ: "Allah" — alif, lam, lam, heh.
+    static constexpr char32_t kAllah[] = {0x0627, 0x0644, 0x0644, 0x0647, 0x0000};
+    // U+FDF4 ﷴ: "Muhammad" — mim, heh, mim, dal.
+    static constexpr char32_t kMuhammad[] = {0x0645, 0x062D, 0x0645, 0x062F, 0x0000};
+    // U+FDFA ﷺ: "sall Allahu alayhe wasallam", the four words it stands for.
+    static constexpr char32_t kSalutation[] = {
+        0x0635, 0x0644, 0x0649, 0x0020, 0x0627, 0x0644, 0x0644, 0x0647, 0x0020, 0x0639,
+        0x0644, 0x064A, 0x0647, 0x0020, 0x0648, 0x0633, 0x0644, 0x0645, 0x0000};
+    if (c == 0xFDF2)
+        return kAllah;
+    if (c == 0xFDF4)
+        return kMuhammad;
+    if (c == 0xFDFA)
+        return kSalutation;
+    return nullptr;
+}
+
 const ReverseForm *reverse_form(char32_t form)
 {
     const ReverseForm *hit = std::lower_bound(
@@ -184,6 +236,11 @@ std::vector<char32_t> to_logical(std::u32string_view run)
             if (entry->second != 0)
                 logical.push_back(entry->second);
         }
+        else if (const char32_t *expansion = ligature_expansion(c))
+        {
+            for (const char32_t *p = expansion; *p != 0x0000; ++p)
+                logical.push_back(*p);
+        }
         else if (arabic_space(c))
             logical.push_back(c);
     }
@@ -200,11 +257,12 @@ UthmaniText::~UthmaniText()
 
 bool UthmaniText::init(const std::string &font_path, std::string *error)
 {
-    path_ = font_path;
-    fonts_.set({font_path}, "ar");
+    files_ = {font_path};
+    base_count_ = files_.size();
+    reload();
     // The first letter of the alphabet: whichever face carries it becomes
-    // the face everything is shaped on. Hafs is the only file, so this is it.
-    face_ = fonts_.face_for(0x0628);
+    // the face the Arabic runs are shaped on. Hafs is first in the list, so
+    // it is it.
     if (face_ < 0)
     {
         *error = "Uthmani font has no Arabic face: " + font_path;
@@ -214,36 +272,121 @@ bool UthmaniText::init(const std::string &font_path, std::string *error)
     return true;
 }
 
-bool UthmaniText::handles(char32_t codepoint) const
+void UthmaniText::add_script_faces(const std::vector<std::string> &paths)
 {
-    return arabic_space(codepoint);
+    files_.insert(files_.end(), paths.begin(), paths.end());
+    base_count_ = files_.size();
+    reload();
 }
 
-const std::vector<hui::gfx::RunGlyph> &UthmaniText::shaped(std::u32string_view run)
+void UthmaniText::set_cjk_face(const std::string &path)
+{
+    if (path == cjk_path_)
+        return;
+    cjk_path_ = path;
+    files_.resize(base_count_);
+    if (!path.empty())
+        files_.push_back(path);
+    reload();
+}
+
+void UthmaniText::reload()
+{
+    fonts_.set(files_, "ar");
+    face_ = fonts_.face_for(0x0628);
+    // Glyph indices and face indices only mean something per face list: the
+    // shape cache and the cell map both refer to them, and the atlas was
+    // packed from the old faces, so everything goes.
+    cells_.clear();
+    shape_cache_.clear();
+    atlas_w_ = 0; // place() re-initialises the shelf packer on the next glyph
+    full_upload_ = true;
+}
+
+bool UthmaniText::handles(char32_t codepoint) const
+{
+    return arabic_space(codepoint) || script_space(codepoint);
+}
+
+const std::vector<UthmaniText::ShapedGlyph> &UthmaniText::shaped(std::u32string_view run)
 {
     const std::string key(reinterpret_cast<const char *>(run.data()),
                           run.size() * sizeof(char32_t));
     const auto found = shape_cache_.find(key);
     if (found != shape_cache_.end())
         return found->second;
-    const std::vector<char32_t> logical = to_logical(run);
-    std::vector<hui::gfx::RunGlyph> glyphs;
-    fonts_.shape(face_, logical.data(), static_cast<int>(logical.size()), true, &glyphs);
+
+    // Split the run into groups that share a face. The kit hands over runs it
+    // has already bidi-ordered, so one run can mix scripts (Arabic digits
+    // inside a Thaana line, say); each group is shaped on its own face and
+    // the advances carry over, which keeps the groups in the drawing order
+    // the kit chose.
+    struct Group
+    {
+        std::int8_t face = kArabicGroup;
+        std::vector<char32_t> chars;
+    };
+    std::vector<Group> groups;
+    for (const char32_t c : run)
+    {
+        std::int8_t face =
+            arabic_space(c) ? kArabicGroup : static_cast<std::int8_t>(fonts_.face_for(c));
+        // Joiners and bidi marks belong to no face: they ride with the group
+        // before them, and HarfBuzz drops the ZW ignorables itself.
+        if (face == -1 && !groups.empty())
+            face = groups.back().face;
+        if (face == -1)
+            continue; // nothing to shape it on: this piece draws nothing
+        if (groups.empty() || groups.back().face != face)
+        {
+            groups.push_back(Group{});
+            groups.back().face = face; // the sentinel default is Arabic-only;
+        } // every other group carries its face
+        groups.back().chars.push_back(c);
+    }
+
+    std::vector<ShapedGlyph> glyphs;
+    float pen = 0.0f; // em units, carried across the groups
+    for (const Group &group : groups)
+    {
+        std::vector<hui::gfx::RunGlyph> shaped_run;
+        if (group.face == kArabicGroup)
+        {
+            const std::vector<char32_t> logical =
+                to_logical(std::u32string_view(group.chars.data(), group.chars.size()));
+            fonts_.shape(face_, logical.data(), static_cast<int>(logical.size()), true,
+                         &shaped_run);
+        }
+        else
+        {
+            // Thaana arrives already reversed by the kit's bidi pass and has
+            // no joining of its own, and every other script here is left to
+            // right: each group shapes as the drawing order it comes in.
+            fonts_.shape(group.face, group.chars.data(), static_cast<int>(group.chars.size()),
+                         false, &shaped_run);
+        }
+        for (const hui::gfx::RunGlyph &glyph : shaped_run)
+            glyphs.push_back(
+                ShapedGlyph{group.face, hui::gfx::RunGlyph{glyph.id, glyph.x_offset + pen,
+                                                           glyph.y_offset, glyph.advance}});
+        for (const hui::gfx::RunGlyph &glyph : shaped_run)
+            pen += glyph.advance;
+    }
     return shape_cache_.emplace(std::move(key), std::move(glyphs)).first->second;
 }
 
 float UthmaniText::measure(std::u32string_view run, float size)
 {
     float width = 0.0f;
-    for (const hui::gfx::RunGlyph &glyph : shaped(run))
-        width += glyph.advance * size;
+    for (const ShapedGlyph &item : shaped(run))
+        width += item.glyph.advance * size;
     return width;
 }
 
 float UthmaniText::layout(std::u32string_view run, float pen_x, float y, float size,
                           std::vector<hui::gfx::GlyphQuad> &quads)
 {
-    const std::vector<hui::gfx::RunGlyph> &glyphs = shaped(run);
+    const std::vector<ShapedGlyph> &glyphs = shaped(run);
     if (glyphs.empty())
         return 0.0f;
 
@@ -251,9 +394,12 @@ float UthmaniText::layout(std::u32string_view run, float pen_x, float y, float s
     const float inverse_w = 1.0f / static_cast<float>(atlas_w_);
     const float inverse_h = 1.0f / static_cast<float>(atlas_h_);
     float pen = pen_x;
-    for (const hui::gfx::RunGlyph &glyph : glyphs)
+    for (const ShapedGlyph &item : glyphs)
     {
-        const Cell *cell = this->cell(glyph.id);
+        const hui::gfx::RunGlyph &glyph = item.glyph;
+        // Glyph 0 is the face's .notdef: an unmapped code point (a stray bidi
+        // mark, say) draws nothing but keeps its advance.
+        const Cell *cell = glyph.id == 0 ? nullptr : this->cell(item.face, glyph.id);
         if (cell != nullptr && cell->w > 0)
         {
             // HB offsets are up from the baseline in em; the screen is y down.
@@ -287,20 +433,28 @@ float UthmaniText::sdf_range(float size) const
     return kRasterRange * size / kRasterSize;
 }
 
-const UthmaniText::Cell *UthmaniText::cell(std::uint32_t glyph)
+const UthmaniText::Cell *UthmaniText::cell(std::int8_t face, std::uint32_t glyph)
 {
-    const auto found = cells_.find(glyph);
+    // The Arabic group carries the shaping sentinel, not a face index: its
+    // glyphs are rasterised on face_ (Hafs) like the shaped run that made
+    // them. Passing the sentinel straight to field() asked for a face that
+    // does not exist and the whole Quran rendered invisible (2026-12-14).
+    const int shaped_face = face == kArabicGroup ? face_ : face;
+    // Glyph indices are per face: the same index on two faces is two glyphs.
+    const std::uint64_t key =
+        (static_cast<std::uint64_t>(static_cast<std::uint8_t>(shaped_face)) << 32) | glyph;
+    const auto found = cells_.find(key);
     if (found != cells_.end())
         return &found->second;
 
     hui::gfx::GlyphField field;
     Cell cell;
-    if (!ready_ || !fonts_.field(face_, glyph, kRasterSize, kRasterRange, &field) || field.w == 0 ||
-        !place(field, &cell))
+    if (!ready_ || !fonts_.field(shaped_face, glyph, kRasterSize, kRasterRange, &field) ||
+        field.w == 0 || !place(field, &cell))
         return nullptr;
     cell.offset_x = field.offset_x;
     cell.offset_y = field.offset_y;
-    return &cells_.emplace(glyph, cell).first->second;
+    return &cells_.emplace(key, cell).first->second;
 }
 
 bool UthmaniText::place(const hui::gfx::GlyphField &field, Cell *cell)
@@ -334,7 +488,7 @@ bool UthmaniText::place(const hui::gfx::GlyphField &field, Cell *cell)
     }
 
     for (std::uint32_t row = 0; row < h; ++row)
-        std::memcpy(&atlas_[(static_cast<std::size_t>(shelf_y_ + row) * atlas_w_) + shelf_x_],
+        std::memcpy(&atlas_[static_cast<std::size_t>(shelf_y_ + row) * atlas_w_ + shelf_x_],
                     &field.pixels[static_cast<std::size_t>(row) * field.w], w);
 
     cell->x = static_cast<std::uint16_t>(shelf_x_);
@@ -380,6 +534,8 @@ void UthmaniText::flush() const
 {
     if (!dirty_)
         return;
+    if (atlas_w_ == 0)
+        return; // nothing rasterised yet, or the caches were just reset
     dirty_ = false;
     if (texture_ == 0)
     {

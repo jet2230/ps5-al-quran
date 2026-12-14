@@ -109,6 +109,21 @@ bool App::init(const std::string &db_path, const std::string &store_path,
         *error = shaper_error;
         return false;
     }
+    // The translation packs in other scripts: one face each, every one of
+    // them optional — a build without a file leaves that script blank rather
+    // than failing. The packs used to render as question marks, because only
+    // Hafs and Inter were bundled and neither carries those scripts
+    // (owner report 2026-12-14).
+    std::vector<std::string> script_faces;
+    for (const char *name : {"NotoSansBengali.ttf", "NotoSansDevanagari.ttf", "NotoSansTamil.ttf",
+                             "NotoSansMalayalam.ttf", "NotoSansThai.ttf", "NotoSansEthiopic.ttf",
+                             "NotoSansThaana.ttf"})
+    {
+        const std::string path = std::string("/app0/assets/fonts/") + name;
+        if (file_exists(path))
+            script_faces.push_back(path);
+    }
+    uthmani_->add_script_faces(script_faces);
     for (const hui::ui::FontRef *ref :
          {&fonts->regular, &fonts->semibold, &fonts->display, &fonts->mono})
         ref->font->set_complex(uthmani_.get());
@@ -138,6 +153,8 @@ bool App::init(const std::string &db_path, const std::string &store_path,
             translation_lang_label_ = "English · Saheeh International";
         }
     }
+    // The CJK face follows the saved translation, before the first frame.
+    sync_cjk_face();
 
     // A previous session may have died mid-apply: the staging folder and
     // its manifest survived, so finish the swap before the first frame.
@@ -705,7 +722,10 @@ void App::rebuild_home()
                      3});
     items.push_back(
         {"Settings", "Theme, text sizes, translation", "", "", {}, true, false, false, 4});
-    items.push_back({"Quit", "Exit Noble Quran", "", "", {}, true, false, false, 5});
+    // Quit exits the app — it opens nothing, so unlike every row above it
+    // carries no chevron (the kit's chevron means "this opens something";
+    // the original Settings Quit row was deliberately chevron-free too).
+    items.push_back({"Quit", "Exit Noble Quran", "", "", {}, false, false, false, 5});
     home_.set_items(items);
 }
 
@@ -1179,6 +1199,24 @@ void App::select_reciter(std::size_t index)
     }
 }
 
+// The CJK face tracks the active translation: the zh, ja and ko packs share
+// code points whose glyph forms are region-specific, so only the selected
+// language's face is loaded into the provider — switching resets its caches,
+// because glyph indices only mean something per face list.
+void App::sync_cjk_face()
+{
+    std::string face;
+    if (translation_lang_.rfind("zh", 0) == 0)
+        face = "/app0/assets/fonts/NotoSansCJKsc.ttf";
+    else if (translation_lang_.rfind("ja", 0) == 0)
+        face = "/app0/assets/fonts/NotoSansCJKjp.ttf";
+    else if (translation_lang_.rfind("ko", 0) == 0)
+        face = "/app0/assets/fonts/NotoSansCJKkr.ttf";
+    if (!face.empty() && !file_exists(face))
+        face.clear();
+    uthmani_->set_cjk_face(face);
+}
+
 // Selecting a language: the bundled English swaps in memory with no
 // download; an installed pack loads from disk; anything else starts the
 // verified download (the worker's outcome lands in poll_lang_job).
@@ -1195,6 +1233,7 @@ void App::select_language(std::size_t index)
         translation_lang_ = entry.id;
         translation_lang_label_ = entry.lang + " · " + entry.name;
         persist_settings();
+        sync_cjk_face();
         rebuild_languages();
         rebuild_settings();
         rebuild_quick();
@@ -1211,6 +1250,7 @@ void App::select_language(std::size_t index)
             translation_lang_ = entry.id;
             translation_lang_label_ = entry.lang + " · " + entry.name;
             persist_settings();
+            sync_cjk_face();
             hui::sys::log("[languages] %s selected (%d verses)", entry.id.c_str(),
                           db_.pack_coverage());
             std::fflush(stdout);
@@ -1409,6 +1449,7 @@ void App::poll_lang_job()
                     break;
                 }
             persist_settings();
+            sync_cjk_face();
             hui::sys::log("[languages] %s applied (%d of 6236 verses)", lang_job_entry_.c_str(),
                           db_.pack_coverage());
             std::fflush(stdout);

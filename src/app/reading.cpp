@@ -11,7 +11,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace alquran
 {
@@ -35,6 +37,148 @@ float glide_interval(float amount)
 }
 // Pixels per second at full stick deflection: a whole page in a few seconds.
 constexpr float kStickSpeed = 1050.0f;
+
+// One UTF-8 code point at text[i]; the consumed byte count, or 0 when the
+// sequence is truncated or malformed (the caller then passes the byte
+// through as-is).
+std::size_t decode_utf8(std::string_view text, std::size_t i, char32_t &out)
+{
+    const auto head = static_cast<unsigned char>(text[i]);
+    if (head < 0x80)
+    {
+        out = head;
+        return 1;
+    }
+    std::size_t extra = 0;
+    char32_t cp = 0;
+    if ((head & 0xE0) == 0xC0)
+    {
+        cp = head & 0x1Fu;
+        extra = 1;
+    }
+    else if ((head & 0xF0) == 0xE0)
+    {
+        cp = head & 0x0Fu;
+        extra = 2;
+    }
+    else if ((head & 0xF8) == 0xF0)
+    {
+        cp = head & 0x07u;
+        extra = 3;
+    }
+    else
+        return 0;
+    if (i + extra >= text.size())
+        return 0;
+    for (std::size_t k = 1; k <= extra; ++k)
+    {
+        const auto cont = static_cast<unsigned char>(text[i + k]);
+        if ((cont & 0xC0) != 0x80)
+            return 0;
+        cp = (cp << 6) | (cont & 0x3F);
+    }
+    out = cp;
+    return extra + 1;
+}
+
+// True for the CJK blocks the zh/ja/ko packs draw from. These break between
+// any two characters: the packs carry no spaces to wrap on (the Chinese
+// translation runs ~2,500 unique characters and not one of them is a space),
+// so the kit's space-only wrap overflowed the column (2026-12-14).
+bool is_cjk(char32_t c)
+{
+    return (c >= 0x3000 && c <= 0x303F) || (c >= 0x3040 && c <= 0x30FF) ||
+           (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF) ||
+           (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF) ||
+           (c >= 0xFF00 && c <= 0xFFEF);
+}
+
+// Wraps one translation line: spaces break Latin, Arabic and Indic text; CJK
+// breaks between characters. Token widths are measured once and summed —
+// re-measuring every candidate line would re-shape the verse once per token.
+std::vector<std::string> wrap_translation(const hui::gfx::Font *font, std::string_view text,
+                                          float size, float max_width)
+{
+    std::vector<std::string> lines;
+    if (text.empty())
+        return lines;
+    if (max_width <= 0.0f)
+    {
+        lines.emplace_back(text);
+        return lines;
+    }
+
+    struct Token
+    {
+        std::string text;
+        float width = 0.0f;
+        bool space_before = false;
+    };
+    std::vector<Token> tokens;
+    std::string word;
+    bool space_pending = false;
+    const auto flush_word = [&]()
+    {
+        if (word.empty())
+            return;
+        tokens.push_back(Token{word, font->measure(word, size), space_pending});
+        word.clear();
+        space_pending = false;
+    };
+    for (std::size_t i = 0; i < text.size();)
+    {
+        char32_t c = 0;
+        const std::size_t n = decode_utf8(text, i, c);
+        if (n == 0) // malformed byte: pass it through inside the word
+        {
+            word += text.substr(i, 1);
+            ++i;
+            continue;
+        }
+        i += n;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+        {
+            flush_word();
+            space_pending = true;
+            continue;
+        }
+        if (is_cjk(c))
+        {
+            flush_word();
+            const std::string atom = std::string(text.substr(i - n, n));
+            tokens.push_back(Token{atom, font->measure(atom, size), space_pending});
+            space_pending = false;
+            continue;
+        }
+        word += text.substr(i - n, n);
+    }
+    flush_word();
+
+    const float space_width = font->measure(" ", size);
+    std::string line;
+    float width = 0.0f;
+    for (const Token &token : tokens)
+    {
+        const bool gap = token.space_before && !line.empty();
+        const float add = token.width + (gap ? space_width : 0.0f);
+        if (!line.empty() && width + add > max_width)
+        {
+            lines.push_back(std::move(line));
+            line = token.text;
+            width = token.width;
+        }
+        else
+        {
+            if (gap)
+                line += " ";
+            line += token.text;
+            width += add;
+        }
+    }
+    if (!line.empty())
+        lines.push_back(std::move(line));
+    return lines;
+}
 
 // The first baseline of a line sits this far below the line's top: enough
 // for the tallest diacritics the Uthmani face carries without clipping.
@@ -429,8 +573,8 @@ void ReadingView::rebuild_blocks()
         if (block.arabic_lines.empty())
             block.arabic_lines.push_back(ayah.arabic);
         if (settings_.show_translation && !ayah.translation.empty())
-            block.translation_lines = fonts_->regular.font->wrap(
-                ayah.translation, settings_.translation_size, column_width);
+            block.translation_lines = wrap_translation(fonts_->regular.font, ayah.translation,
+                                                       settings_.translation_size, column_width);
         block.height = static_cast<float>(block.arabic_lines.size()) * arabic_lh;
         if (!block.translation_lines.empty())
             block.height += layout_.translation_gap +

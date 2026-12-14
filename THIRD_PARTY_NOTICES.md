@@ -55,6 +55,22 @@ or later. It bundles and links the following works.
 
 Their license texts ship in `assets/licenses/`.
 
+## Translation script typefaces
+
+The translation language packs render in scripts the interface faces do not
+carry, so each script family has one bundled Noto face, all under the SIL
+Open Font License 1.1 (texts in `assets/licenses/`):
+
+- **Noto Sans Bengali** (`NotoSansBengali.ttf`) — Copyright 2025 The Noto
+  Project Authors. https://github.com/notofonts/bengali
+- **Noto Sans Devanagari**, **Noto Sans Tamil**, **Noto Sans Malayalam**,
+  **Noto Sans Thai**, **Noto Sans Ethiopic**, **Noto Sans Thaana** —
+  Copyright 2022 The Noto Project Authors. https://github.com/notofonts
+- **Noto Sans CJK SC / JP / KR** (`NotoSansCJKsc.ttf`, `NotoSansCJKjp.ttf`,
+  `NotoSansCJKkr.ttf`) — Copyright 2014-2021 Adobe, Reserved Font Name
+  'Source'; subset to the characters the zh/ja/ko packs use.
+  https://github.com/adobe-fonts/source-han-sans
+
 ## Artwork
 
 - **App icon** — Quran medallion graphic from pngimg.com (item 64755,

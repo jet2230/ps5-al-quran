@@ -166,6 +166,7 @@ class App
     void start_lang_download(const LangEntry &entry);
     void select_reciter(std::size_t index);
     void select_language(std::size_t index);
+    void sync_cjk_face();
     std::string current_reciter_label() const;
     std::string lang_value_for(const LangEntry &entry) const;
     std::string translation_pack_path(const std::string &file) const;

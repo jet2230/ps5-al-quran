@@ -27,7 +27,8 @@ enum
     GL_TEXTURE_MIN_FILTER = 0x2801,
     GL_TEXTURE_MAG_FILTER = 0x2800,
     GL_TEXTURE_WRAP_S = 0x2802,
-    GL_TEXTURE_WRAP_T = 0x2803
+    GL_TEXTURE_WRAP_T = 0x2803,
+    GL_UNPACK_ALIGNMENT = 0x0CF5
 };
 
 inline void glGenTextures(GLsizei, GLuint *) {}
