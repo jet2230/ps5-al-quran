@@ -87,15 +87,15 @@ reservations):
   multi-script shaping, CJK wrapping).
 - Update PR [darkxex/ps5-homebrew-catalog#1792](https://github.com/darkxex/ps5-homebrew-catalog/pull/1792):
   bumps the listing `01.000.001 → 01.000.005` and carries the "Noble
-  Quran PS5" rename to match `titleName`; all checks pass (including
-  `Validate submission`). The name change is why the bot leaves it for a
-  maintainer — darkxex merges it by hand. The store serves 005 once that
-  lands.
+  Quran PS5" rename to match `titleName`; **merged 2026-12-14** (merge
+  commit `802f15c`) after the maintainer hand-review the rename routes
+  it to. The store serves 005 from `prosperostore.net/app/PPSA99040/`,
+  zip sha verified against the release asset.
 - The in-app updater polls `releases/latest`, so installed copies are
   already offered the 005 update; no store merge needed for that.
 - The first listing, [`01.000.001`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.001)
   via PR [#1776](https://github.com/darkxex/ps5-homebrew-catalog/pull/1776),
-  is merged; it was the version the store served until #1792 merges.
+  is merged; it was the version the store served until #1792 merged.
 - `v1.0.0` remains the GitHub release with the `.ffpfsc` image +
   `SHA256SUMS` for manual installs.
 

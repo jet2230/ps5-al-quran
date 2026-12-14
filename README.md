@@ -141,7 +141,7 @@ The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was
 submitted 2026-12-13 as [darkxex/ps5-homebrew-catalog#1776](https://github.com/darkxex/ps5-homebrew-catalog/pull/1776),
 and update PR [#1792](https://github.com/darkxex/ps5-homebrew-catalog/pull/1792)
-rolls the store from 01.000.001 to 01.000.005.
+(merged 2026-12-14) rolls the store from 01.000.001 to 01.000.005.
 
 ## Data sources and licences
 
