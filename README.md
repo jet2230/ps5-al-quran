@@ -1,4 +1,4 @@
-# Al-Quran — The Noble Quran
+# The Noble Quran
 
 A native PS5 homebrew Mushaf: the complete Noble Quran for the couch —
 604 Madina pages, Uthmani text shaped glyph-perfect at 4K, translation
@@ -46,15 +46,16 @@ GPL-3.0-or-later.
 | Input | Action |
 | --- | --- |
 | ✕ | Select / open; on the Mushaf: cycle the repeat mode |
-| ○ | Back; hold to exit |
-| L2 / R2 | Previous / next ayah |
-| △ | Recitation: tap to play / pause; hold to restart the verse |
+| ○ | Back; held on the home screen it exits (the ring fills around the glyph) |
+| △ | Play / pause; hold to restart the verse |
 | □ | Bookmark |
-| Left stick | Scroll; D-pad for fine steps |
-| Right stick | Glide through verses (up / down); click for reciters |
 | L1 / R1 | Previous / next surah |
-| Touchpad | Open / close search |
-| Options | Quick settings |
+| L2 / R2 | Previous / next ayah |
+| Left stick | Scroll the Mushaf |
+| D-pad | Fine scroll |
+| Right stick | Glide through verses (up / down); click for the reciter picker |
+| Touchpad | Search — opens an on-screen keyboard |
+| Options | Quick settings on the Mushaf; full settings elsewhere |
 
 ## Building
 
