@@ -45,17 +45,21 @@ GPL-3.0-or-later.
 
 | Input | Action |
 | --- | --- |
-| ✕ | Select / open; on the Mushaf: cycle the repeat mode |
-| ○ | Back; held on the home screen it exits (the ring fills around the glyph) |
-| △ | Play / pause; hold to restart the verse |
-| □ | Bookmark |
+| ✕ Cross | Select / open; on the Mushaf: cycle the repeat mode |
+| ○ Circle | Back; held on the home screen it exits (the ring fills around the glyph) |
+| △ Triangle | Play / pause; hold to restart the verse |
+| □ Square | Bookmark |
 | L1 / R1 | Previous / next surah |
 | L2 / R2 | Previous / next ayah |
+| D-pad ↑ / ↓ | Fine scroll the Mushaf |
 | Left stick | Scroll the Mushaf |
-| D-pad | Fine scroll |
-| Right stick | Glide through verses (up / down); click for the reciter picker |
-| Touchpad | Search — opens an on-screen keyboard |
+| Right stick | Glide through verses (up / down) |
+| R3 — right stick click | Open the reciter picker |
+| Touchpad click | Search: opens the on-screen keyboard; click again to close |
 | Options | Quick settings on the Mushaf; full settings elsewhere |
+
+The DualSense's Create button and the D-pad left/right are unbound, and
+the DualSense has no Start button at all — Options is the app's menu key.
 
 ## Building
 
