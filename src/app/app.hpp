@@ -27,6 +27,7 @@
 #include "ui/components/sheet.hpp"
 #include "ui/feedback.hpp"
 #include "ui/fonts.hpp"
+#include "ui/glyphs.hpp"
 #include "ui/theme.hpp"
 
 #include <atomic>
@@ -99,6 +100,22 @@ class App
     void open_quick_menu(hui::ui::Feedback &feedback);
     void close_quick_menu(hui::ui::Feedback &feedback);
     void apply_quick_row(hui::ui::Event event, hui::ui::Feedback &feedback);
+    // The reciters and languages pickers, as right-edge side sheets over the
+    // Mushaf: the quick menu (or R3) opens them the way the menu itself
+    // opens, and Circle closes the sheet back to the Quran. The Settings
+    // route keeps the full-screen picker screens.
+    void open_reciter_sheet(hui::ui::Feedback &feedback);
+    void close_reciter_sheet(hui::ui::Feedback &feedback);
+    void open_lang_sheet(hui::ui::Feedback &feedback);
+    void close_lang_sheet(hui::ui::Feedback &feedback);
+    // The coloured button-hint strip at the foot of a sheet or the home
+    // screen: glyph plus action word, the kit's DualSense face colours.
+    // hold_progress (>= 0) fills a ring around the first glyph as a hold
+    // accumulates — full means the action fires (home: Circle hold quits).
+    void draw_button_hints(hui::ui::Canvas &canvas, const hui::gfx::Rect &area,
+                           const hui::ui::Hint *hints, int count, float hold_progress = -1.0f);
+    int selected_reciter_index() const;
+    int selected_lang_index() const;
 
     // ---- list contents ----
     void rebuild_home();
@@ -179,6 +196,9 @@ class App
     std::vector<LangEntry> pending_registry_;
     std::atomic<long long> lang_job_got_{0};
     std::atomic<long long> lang_job_total_{0};
+    // Monotonic timestamp of the last download heartbeat (frame thread only):
+    // a stalled fetch must still leave a line in the log every ~10 s.
+    std::int64_t lang_job_beat_us_ = 0;
     // The entry whose download failed ("" when none): its row offers the
     // retry. Frame thread only.
     std::string lang_job_failed_for_;
@@ -194,6 +214,9 @@ class App
     float triangle_hold_ = 0.0f;
     bool triangle_down_ = false;
     bool triangle_restart_fired_ = false;
+    // Circle held on the main screen: the hold accumulates and quits the
+    // app at kBackHoldSeconds (a tap does nothing — see the home legend).
+    float back_hold_ = 0.0f;
     // Frame-stall watchdog: measures the REAL frame time between update()
     // calls — the dt that arrives is clamped to 50 ms in the main loop, so
     // a dt-based check can never fire. The cooldown rate-limits the log so
@@ -227,6 +250,19 @@ class App
     // again or Circle closes it.
     hui::ui::Sheet quick_sheet_;
     hui::ui::ListView quick_list_;
+    // The picker side sheets: same drawer as the quick menu, opened from it
+    // (or R3 on the Mushaf). pending_picker_ queues the sheet that opens
+    // once the quick menu has finished sliding out, so the two drawers
+    // never overlap.
+    hui::ui::Sheet reciter_sheet_;
+    hui::ui::Sheet lang_sheet_;
+    enum class PendingPicker : std::uint8_t
+    {
+        kNone,
+        kReciters,
+        kLanguages
+    };
+    PendingPicker pending_picker_ = PendingPicker::kNone;
     hui::gfx::DrawList list_;
 
     Screen screen_ = Screen::kHome;

@@ -55,7 +55,13 @@ void ReadingView::set_settings(const ReadingSettings &settings)
     settings_ = settings;
     palette_ = settings.dark ? dark_reading_palette() : light_reading_palette();
     if (typography_changed)
+    {
         cache_signature_.clear(); // the next draw rebuilds the layout
+        // ... and re-anchors the selected verse at the top afterwards: the
+        // new line heights move the highlight, and losing track of it was
+        // the complaint (owner, 2026-12-14).
+        reanchor_current_ = true;
+    }
 }
 
 void ReadingView::open(int sura, int aya)
@@ -340,12 +346,13 @@ void ReadingView::ensure_current_visible()
         std::clamp<std::size_t>(static_cast<std::size_t>(aya_ - 1), 0, blocks_.size() - 1);
     const AyahBlock &block = blocks_[at];
     const float body_height = layout_.body_bottom - layout_.body_top;
-    const float margin = 56.0f;
-    if (block.top - scroll_target_ < margin)
-        scroll_target_ = block.top - margin;
-    const float bottom = block.top + block.height;
-    if (bottom - scroll_target_ > body_height - margin)
-        scroll_target_ = bottom - body_height + margin;
+    // The selected verse anchors at the TOP of the text area: stepping to a
+    // verse, audio-follow, a jump or a typography change all put the new
+    // selection at the top of the screen (owner request 2026-12-14). The
+    // old "scroll just enough" scrolled down for the next verse, which
+    // parked the selection at the bottom edge — the complaint. The 56 px
+    // margin keeps a sliver of the previous verse in view as context.
+    scroll_target_ = block.top - 56.0f;
     scroll_target_ = std::clamp(scroll_target_, 0.0f, std::max(0.0f, total_height_ - body_height));
 }
 
@@ -385,9 +392,14 @@ void ReadingView::rebuild_blocks()
         return;
     }
 
+    // The active translation pack is part of the signature: load_translation_pack
+    // mutates the ayahs in place, so a pack swap (select, download-apply, or
+    // back to the bundled English) must re-wrap the verses — without it the
+    // cached lines keep showing the previous language (observed 2026-12-14).
     const std::string signature = std::to_string(sura_) + "|" + to_text(settings_.arabic_size) +
                                   "|" + to_text(settings_.translation_size) + "|" +
-                                  (settings_.show_translation ? "t" : "-");
+                                  (settings_.show_translation ? "t" : "-") + "|" +
+                                  db_->active_lang();
     // The layout is cached: while the surah and typography are unchanged the
     // blocks from the last build are still valid, so scrolling only draws them
     // instead of re-wrapping every verse of the surah on every frame. (Clearing
@@ -435,6 +447,12 @@ void ReadingView::draw(hui::ui::Canvas &canvas)
     if (db_ == nullptr || fonts_ == nullptr)
         return;
     rebuild_blocks();
+    if (reanchor_current_)
+    {
+        reanchor_current_ = false;
+        if (!blocks_.empty())
+            ensure_current_visible();
+    }
 
     hui::gfx::DrawList &list = canvas.list;
     const SurahInfo *info = db_->surah(sura_);
@@ -449,6 +467,14 @@ void ReadingView::draw(hui::ui::Canvas &canvas)
         if (current != nullptr)
             meta += "  ·  Page " + to_text(current->page) + "  ·  Juz " + to_text(current->juz);
         hui::ui::text(list, fonts_->regular, meta, kSafeMargin, 162.0f, 21.0f, palette_.text_muted);
+        if (!reciter_label_.empty())
+        {
+            // The selected reciter sits right-aligned on the meta line: the
+            // left holds the surah's facts, the right whose voice plays it.
+            hui::ui::text(list, fonts_->regular, "Reciter  ·  " + reciter_label_,
+                          1920.0f - kSafeMargin, 162.0f, 21.0f, palette_.text_muted,
+                          hui::gfx::Align::right);
+        }
         hui::ui::text(list, fonts_->regular, info->name_ar, 1920.0f - kSafeMargin, 130.0f, 38.0f,
                       palette_.arabic, hui::gfx::Align::right);
         if (bookmarked_)
@@ -548,6 +574,7 @@ void ReadingView::draw_legend(const hui::ui::Canvas &canvas) const
         {hui::ui::Button::left_stick, "Scroll"},
         {hui::ui::Button::dpad, "Fine scroll"},
         {hui::ui::Button::right_stick, "Verse glide", "Up / Down"},
+        {hui::ui::Button::right_stick, "Reciters", "Click"},
         {hui::ui::Button::touchpad, "Search"},
         {hui::ui::Button::options, "Quick settings"},
         {hui::ui::Button::circle, "Back"},

@@ -76,6 +76,12 @@ class ReadingView
         palette_ = palette;
     }
     void set_settings(const ReadingSettings &settings);
+    // The selected reciter's display name, drawn beside the surah's meta
+    // line so the reader always knows whose voice the Mushaf is set to.
+    void set_reciter_label(std::string label)
+    {
+        reciter_label_ = label;
+    }
 
     // Opens a verse: the surah scrolls to it and the highlight follows it.
     void open(int sura, int aya);
@@ -166,6 +172,12 @@ class ReadingView
     int steps_since_save_ = 0;
     // What the cached layout was built for; any change rebuilds it.
     std::string cache_signature_;
+    // Set when typography changed under the reader: the next rebuild
+    // re-anchors the selected verse at the top, so a text-size change never
+    // loses the highlighted verse off-screen.
+    bool reanchor_current_ = false;
+    // The reciter's name for the header's meta line; owner-supplied.
+    std::string reciter_label_;
 };
 
 } // namespace alquran
