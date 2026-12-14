@@ -127,6 +127,13 @@ path). Recreate that directory and link, then launch again.
   store record names only the zip.
 - `01.000.005-image` — the first companion pre-release carrying the same
   image; later versions attach it to the store release instead.
+- `01.000.006` — word-by-word recitation highlight: the measured Yasser
+  sync pack drives a per-word gold playhead with a per-ayah drift guard;
+  the last word stays lit to the reciter's final syllable and the page
+  turns only when the audio has finished. Reciters without a pack
+  highlight from character-weighted estimates. Carries the hardware-pass
+  fixes: RTL per-word pen walk, full-width verse column, and the decoder
+  park that looped a verse with repeat off.
 - `langpacks-v1` — pre-release carrying the language registry and the
   114 translation packs the in-app downloader fetches.
 
