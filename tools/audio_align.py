@@ -135,6 +135,10 @@ def main():
     print(f"loading model {args.model} ...", flush=True)
     model = WhisperModel(args.model, device="cuda", compute_type="float16")
 
+    # Resume skips the already-aligned verses almost instantly; counting
+    # them in the rate made the printed verses/s jump to nonsense on a
+    # resumed run (seen 2026-12-14: 11.91 verses/s for a GPU doing ~0.6).
+    resumed = len(done)
     started = time.time()
     low = 0
     for count, (verse, text) in enumerate(verses, 1):
@@ -165,7 +169,7 @@ def main():
         }
         if count % 25 == 0 or count == len(verses):
             elapsed = time.time() - started
-            rate = count / elapsed if elapsed else 0
+            rate = (count - resumed) / elapsed if elapsed else 0
             print(f"[{args.reciter}] {count}/{len(verses)} aligned, {low} low-score, "
                   f"{rate:.2f} verses/s", flush=True)
         with open(out_path, "w") as handle:
