@@ -142,6 +142,16 @@ def download_reciter(reciter_id, folder, counts, root, workers, log):
                 done += 1
                 if done % 250 == 0:
                     log(f"[{reciter_id}] {done}/{len(todo)} fetched")
+                # Flush the manifest mid-run, not just at the end: a crash or
+                # a power cut mid-reciter must leave resume state behind, so
+                # the next run skips everything already on disk instead of
+                # re-fetching it.
+                if done % 500 == 0:
+                    with open(manifest_path, "w", newline="") as handle:
+                        writer = csv.writer(handle)
+                        writer.writerow(MANIFEST_FIELDS)
+                        for v in sorted(rows):
+                            writer.writerow((v, rows[v][0], rows[v][1]))
 
     # Rewrite the manifest whole so resume state is exact and the unordered
     # output from as_completed does not matter.
