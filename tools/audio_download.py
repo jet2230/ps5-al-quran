@@ -74,7 +74,8 @@ def fetch(url, dest, retries=3):
             request = urllib.request.Request(
                 url, headers={"User-Agent": "quran-audio-sync/1.0 (offline alignment dataset)"})
             with urllib.request.urlopen(request, timeout=60) as response:
-                data = response.read()
+                payload = response.read()
+            data: bytes = payload if isinstance(payload, bytes) else b""
             if not data:
                 raise ValueError("empty body")
             tmp = dest + ".part"
@@ -86,6 +87,7 @@ def fetch(url, dest, retries=3):
             if attempt == retries - 1:
                 raise
             time.sleep(2 ** attempt)
+    raise RuntimeError(f"unreachable: fetch exhausted retries for {url}")
 
 
 def download_reciter(reciter_id, folder, counts, root, workers, log):
