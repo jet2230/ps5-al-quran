@@ -1,8 +1,8 @@
 # The Noble Quran
 
 A native PS5 homebrew Mushaf: the complete Noble Quran for the couch —
-604 Madina pages, Uthmani text shaped glyph-perfect at 4K, translation
-in 114 languages under every ayah, bookmarks, last-position resume, and
+604 Madina pages, Uthmani text shaped glyph-perfect at 4K, translations
+in 44 languages under every ayah, bookmarks, last-position resume, and
 recitation by fifteen qaris. Built for 3840×2160 @ 60 FPS and the
 DualSense, styled after the reading philosophy of Quran.com but designed
 as a digital Mushaf, not a media player.
@@ -16,7 +16,7 @@ GPL-3.0-or-later.
   6,236 ayahs — validated at build time against the source XML and the
   Madina metadata (604 pages, 30 juz). No regenerated or "AI-corrected"
   text anywhere; the dataset is immutable and shipped offline in SQLite.
-- **114 translation languages.** Sahih International ships bundled; the
+- **114 translations, 44 languages.** Sahih International ships bundled; the
   rest download in-app from the language registry and render in their
   own script — Urdu, Bengali, Hindi, Tamil, Malayalam, Thai, Amharic,
   Dhivehi, Chinese, Japanese, Korean, Persian and more — each on a
