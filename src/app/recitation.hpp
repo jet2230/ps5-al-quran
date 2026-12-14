@@ -25,26 +25,81 @@
 namespace alquran
 {
 
+// One streaming recitation source on everyayah.com. `folder` is the
+// /data/<folder>/ directory that holds the SSSAAA.mp3 files; `mirror` is a
+// byte-identical fallback prefix tried after the primary fetch fails (""
+// when no mirror was verified for that reciter).
+struct Reciter
+{
+    const char *id;     // stable slug; persisted in the reader's settings
+    const char *label;  // shown in the picker
+    const char *folder; // everyayah.com/data/<folder>/
+    const char *mirror; // fallback host prefix, "" for none
+};
+
+// The picker's list, in picker order; the first entry is the default.
+// Every folder and its probe verses (001001, 002001) were verified against
+// the live host on 2026-12-14: all answer 200 with real content lengths.
+// Only the default has a mirror: the HuggingFace dataset is byte-identical
+// to Yasser Ad-Dussary's folder (verified 30/30 on 2026-12-12), and no
+// other reciter's mirror has been checked.
+inline const std::vector<Reciter> &reciters()
+{
+    static const std::vector<Reciter> kList = {
+        {"yasser", "Yasser Ad-Dussary", "Yasser_Ad-Dussary_128kbps",
+         "https://huggingface.co/datasets/Quran-Auido/yasser-ad-dossari-128kbps/resolve/main/"},
+        {"basit", "Abdul Basit (Murattal)", "Abdul_Basit_Murattal_192kbps", ""},
+        {"alafasy", "Mishary Alafasy", "Alafasy_128kbps", ""},
+        {"sudais", "Abdurrahmaan As-Sudais", "Abdurrahmaan_As-Sudais_192kbps", ""},
+        {"husary", "Mahmoud Al-Husary", "Husary_128kbps", ""},
+        {"minshawi", "El-Minshawi (Murattal)", "Minshawy_Murattal_128kbps", ""},
+        {"muaiqly", "Maher Al-Muaiqly", "MaherAlMuaiqly128kbps", ""},
+        {"ayyoub", "Muhammad Ayyoub", "Muhammad_Ayyoub_128kbps", ""},
+        {"rifai", "Hani Ar-Rifai", "Hani_Rifai_192kbps", ""},
+        {"shuraym", "Saood Ash-Shuraym", "Saood_ash-Shuraym_128kbps", ""},
+        {"shaatree", "Abu Bakr Ash-Shaatree", "Abu_Bakr_Ash-Shaatree_128kbps", ""},
+        {"abdulkareem", "Muhammad AbdulKareem", "Muhammad_AbdulKareem_128kbps", ""},
+        {"alqatami", "Nasser Alqatami", "Nasser_Alqatami_128kbps", ""},
+        {"alqasim", "Muhsin Al-Qasim", "Muhsin_Al_Qasim_192kbps", ""},
+        {"yassin", "Sahl Yassin", "Sahl_Yassin_128kbps", ""},
+    };
+    return kList;
+}
+
+// The reciter a settings id points at, or nullptr when unknown.
+inline const Reciter *find_reciter(const std::string &id)
+{
+    for (const Reciter &rec : reciters())
+        if (id == rec.id)
+            return &rec;
+    return nullptr;
+}
+
+inline const Reciter &default_reciter()
+{
+    return reciters().front();
+}
+
 // everyayah.com names its files SSSAAA.mp3: three-digit surah, two-digit
 // ayah, e.g. 002001.mp3 for al-Baqara 1. The scheme was verified against
 // the live host (in-range verses answer 200, one past the end 404).
-inline std::string recitation_url(int surah, int ayah)
+inline std::string recitation_url(int surah, int ayah, const std::string &folder)
 {
     char name[16];
     std::snprintf(name, sizeof(name), "%03d%03d.mp3", surah, ayah);
-    return std::string("https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/") + name;
+    return std::string("https://everyayah.com/data/") + folder + "/" + name;
 }
 
-// Byte-identical per-ayah mirror (verified 30/30 against the primary host,
-// 2026-12-12). Tried only after the primary fetch fails, so a throttled or
-// briefly unreachable everyayah cannot strand the recitation.
-inline std::string recitation_mirror_url(int surah, int ayah)
+// The reciter's mirror when it has one: tried only after the primary fetch
+// fails, so a throttled or briefly unreachable everyayah cannot strand the
+// recitation. Empty when the reciter has no verified mirror.
+inline std::string recitation_mirror_url(int surah, int ayah, const std::string &mirror)
 {
+    if (mirror.empty())
+        return {};
     char name[16];
     std::snprintf(name, sizeof(name), "%03d%03d.mp3", surah, ayah);
-    return std::string("https://huggingface.co/datasets/Quran-Auido/yasser-ad-dossari-128kbps/"
-                       "resolve/main/") +
-           name;
+    return mirror + name;
 }
 
 inline std::string recitation_file_name(int surah, int ayah)
@@ -73,10 +128,15 @@ class RecitationPlayer
         kSurah, // loop the current chapter
     };
 
-    // cache_dir holds the mp3 files; on_advance fires on the frame thread
+    // cache_dir is the base that holds one subdirectory per reciter (the
+    // verses themselves never mix); on_advance fires on the frame thread
     // when a verse ends and the repeat mode says to move on.
-    bool init(const std::string &cache_dir, std::function<void(int, int)> on_advance,
-              std::string *error);
+    bool init(const std::string &cache_dir, const Reciter &reciter,
+              std::function<void(int, int)> on_advance, std::string *error);
+    // Switches the streaming source: playback stops and the cache moves to
+    // the new reciter's subdirectory. Returns false when the new directory
+    // cannot be created, leaving the current reciter playing.
+    bool set_reciter(const Reciter &reciter, std::string *error);
     ~RecitationPlayer();
 
     RecitationPlayer() = default;
@@ -101,6 +161,11 @@ class RecitationPlayer
     State state() const
     {
         return state_.load(std::memory_order_acquire);
+    }
+    // The id of the reciter currently streaming (settings-stable slug).
+    const std::string &reciter_id() const
+    {
+        return reciter_id_;
     }
     Repeat repeat() const
     {
@@ -136,6 +201,13 @@ class RecitationPlayer
     std::string cached_path(int surah, int ayah) const;
 
     std::string cache_dir_;
+    // The base cache_dir_ was derived from, and the streaming source: the
+    // folder and mirror are read by the download thread, so they are only
+    // ever written under mutex_ (see set_reciter).
+    std::string cache_root_;
+    std::string reciter_id_;
+    std::string reciter_folder_;
+    std::string reciter_mirror_;
     std::function<void(int, int)> on_advance_;
 
     hui::audio::StreamRing ring_{1u << 16};

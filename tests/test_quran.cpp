@@ -14,7 +14,9 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <set>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -255,11 +257,37 @@ TEST_F(UserStoreTest, HistoryAndPositionSurviveRestart)
 
 TEST(RecitationUrl, NamesFilesTheWayEveryayahDoes)
 {
-    EXPECT_EQ(alquran::recitation_url(2, 1),
+    // The folder comes from the reciter registry; the default reciter is the
+    // first entry.
+    const std::string &folder = alquran::default_reciter().folder;
+    EXPECT_EQ(folder, "Yasser_Ad-Dussary_128kbps");
+    EXPECT_EQ(alquran::recitation_url(2, 1, folder),
               "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/002001.mp3");
-    EXPECT_EQ(alquran::recitation_url(114, 6),
+    EXPECT_EQ(alquran::recitation_url(114, 6, folder),
               "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/114006.mp3");
     EXPECT_EQ(alquran::recitation_file_name(9, 4), "009004.mp3");
+}
+
+TEST(ReciterRegistry, EveryEntryIsUsableAndUnique)
+{
+    const std::vector<alquran::Reciter> &list = alquran::reciters();
+    ASSERT_GE(list.size(), 2u); // the picker is pointless with one voice
+    std::set<std::string> ids;
+    std::set<std::string> folders;
+    for (const alquran::Reciter &rec : list)
+    {
+        const std::string id(rec.id);
+        const std::string label(rec.label);
+        const std::string folder(rec.folder);
+        EXPECT_FALSE(id.empty());
+        EXPECT_FALSE(label.empty());
+        EXPECT_FALSE(folder.empty());
+        EXPECT_TRUE(ids.insert(id).second) << "duplicate id " << id;
+        EXPECT_TRUE(folders.insert(folder).second) << "duplicate folder " << folder;
+        EXPECT_EQ(alquran::find_reciter(id), &rec);
+    }
+    EXPECT_EQ(alquran::find_reciter("no-such-reciter"), nullptr);
+    EXPECT_EQ(&alquran::default_reciter(), &list.front());
 }
 
 // ---- search ----

@@ -251,8 +251,9 @@ ReadingResult ReadingView::handle(const hui::InputFrame &input, float dt)
         velocity += 1.0f;
     stick_velocity_ = std::clamp(velocity, -1.6f, 1.6f);
 
-    if (input.is_pressed(hui::Action::menu))
-        result.theme_toggle = true;
+    // Options no longer toggles the theme inside the view: the app opens a
+    // quick-settings sheet over the Mushaf instead, and the theme is one of
+    // its rows. The view only reports what it did itself.
     if (input.is_pressed(hui::Action::back))
         result.back = true;
     return result;
@@ -516,11 +517,14 @@ void ReadingView::draw_legend(const hui::ui::Canvas &canvas) const
     const float x = 1664.0f;         // glyph left edge
     const float label_x = x + 52.0f; // one aligned column for every label
     const float glyph_size = 27.0f;
-    const float row_gap = 54.0f;
-    const float first_row = 318.0f;
+    // The panel sits high and tight: at the old 318/54 geometry the bottom
+    // rows landed past y 990, where a TV's overscan cut them off — and the
+    // Options and Back rows are the two readers reach for most.
+    const float row_gap = 48.0f;
+    const float first_row = 288.0f;
 
-    hui::ui::text(list, fonts_->semibold, "CONTROLS", x, 268.0f, 19.0f, palette_.text_muted);
-    list.line(x, 286.0f, x + 200.0f, 286.0f, 1.2f, palette_.rule);
+    hui::ui::text(list, fonts_->semibold, "CONTROLS", x, 236.0f, 19.0f, palette_.text_muted);
+    list.line(x, 254.0f, x + 200.0f, 254.0f, 1.2f, palette_.rule);
 
     // Coloured DualSense faces on a theme-matched cap, so the legend reads as
     // the controller it describes. Ordered the way a reader reaches for them:
@@ -545,7 +549,7 @@ void ReadingView::draw_legend(const hui::ui::Canvas &canvas) const
         {hui::ui::Button::dpad, "Fine scroll"},
         {hui::ui::Button::right_stick, "Verse glide", "Up / Down"},
         {hui::ui::Button::touchpad, "Search"},
-        {hui::ui::Button::options, "Theme"},
+        {hui::ui::Button::options, "Quick settings"},
         {hui::ui::Button::circle, "Back"},
     };
     float cy = first_row;

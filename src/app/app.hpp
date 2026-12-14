@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "app/languages.hpp"
 #include "app/palette.hpp"
 #include "app/reading.hpp"
 #include "app/recitation.hpp"
@@ -23,14 +24,18 @@
 #include "ui/components/keyboard.hpp"
 #include "ui/components/list.hpp"
 #include "ui/components/search_field.hpp"
+#include "ui/components/sheet.hpp"
 #include "ui/feedback.hpp"
 #include "ui/fonts.hpp"
 #include "ui/theme.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace alquran
 {
@@ -69,6 +74,8 @@ class App
         kReading,
         kSearch,
         kSettings,
+        kReciters,
+        kLanguages,
     };
 
     // ---- navigation ----
@@ -77,11 +84,21 @@ class App
     void show_juz();
     void show_bookmarks();
     void show_settings();
+    void show_reciters();
+    void show_languages();
+    void leave_picker(hui::ui::Feedback &feedback);
     void enter_reading(int sura, int aya);
     void leave_reading();
     void show_search();
     void close_search();
     void toggle_theme();
+    // The quick-settings sheet over the reading screen (Options): a list of
+    // live rows whose every change persists and applies at once, while the
+    // recitation keeps playing behind it. The sheet itself only wants the
+    // back button; everything else is forwarded to the list inside.
+    void open_quick_menu(hui::ui::Feedback &feedback);
+    void close_quick_menu(hui::ui::Feedback &feedback);
+    void apply_quick_row(hui::ui::Event event, hui::ui::Feedback &feedback);
 
     // ---- list contents ----
     void rebuild_home();
@@ -89,6 +106,9 @@ class App
     void rebuild_juzs();
     void rebuild_bookmarks();
     void rebuild_settings();
+    void rebuild_quick();
+    void rebuild_reciters();
+    void rebuild_languages();
     void style_list(hui::ui::ListView &list, float row_height, float title_size);
 
     // ---- preferences ----
@@ -100,16 +120,69 @@ class App
     static const char *translation_size_label(float size);
     void cycle_arabic_size();
     void cycle_translation_size();
+    void toggle_reduced_motion();
     // Recitation policy: where the queue goes when a verse ends, and the
     // prefetch hint that keeps auto-advance off the network.
     void advance_recitation(int surah, int ayah);
     void prefetch_after(int surah, int ayah);
+
+    // ---- reciters & translation languages ----
+    // Both are reader choices with their own picker screen. The language
+    // list itself is downloaded on demand: the registry (languages.json)
+    // lists every Tanzil translation with its pack URL, size and sha256,
+    // and a pack downloads only when the reader selects it. The registry
+    // fetch and the pack download share one worker thread; the frame thread
+    // polls it (poll_lang_job) and applies finished work — loading a pack
+    // touches the strings the Mushaf and search read, so that never happens
+    // off-thread.
+    enum class LangJob : std::uint8_t
+    {
+        kNone,          // nothing running
+        kFetching,      // pulling languages.json
+        kDownloading,   // pulling one pack
+        kRegistryReady, // the worker published a parsed registry
+        kApplied,       // the worker published a verified pack file
+        kFailed,        // the worker hit an error; the row offers a retry
+    };
+    void poll_lang_job();
+    void start_lang_fetch();
+    void start_lang_download(const LangEntry &entry);
+    void select_reciter(std::size_t index);
+    void select_language(std::size_t index);
+    std::string current_reciter_label() const;
+    std::string lang_value_for(const LangEntry &entry) const;
+    std::string translation_pack_path(const std::string &file) const;
 
     QuranDb db_;
     UserStore store_;
     ReadingView reading_;
     std::unique_ptr<UthmaniText> uthmani_;
     std::unique_ptr<RecitationPlayer> recitation_;
+    // The reciter's id and the selected translation's id, both persisted;
+    // the language's display label is persisted too so the Settings row can
+    // show it before the registry has ever been fetched.
+    std::string reciter_id_ = "yasser";
+    std::string translation_lang_; // "" or "en.sahih": the bundled English
+    std::string translation_lang_label_ = "English · Saheeh International";
+    // Downloaded packs live next to the user store: they survive app
+    // updates, which swap /app0 out from under everything else.
+    std::string translations_dir_;
+    std::vector<LangEntry> lang_entries_;
+    bool lang_registry_failed_ = false;
+    // The one language worker. Its state is published with release semantics
+    // after the payloads (pending_registry_, lang_job_entry_, lang_job_error_)
+    // are written; the frame thread reads them after an acquire load or a
+    // join. The progress counters feed the downloading row's percent.
+    std::atomic<LangJob> lang_job_{LangJob::kNone};
+    std::string lang_job_entry_;
+    std::string lang_job_error_;
+    std::vector<LangEntry> pending_registry_;
+    std::atomic<long long> lang_job_got_{0};
+    std::atomic<long long> lang_job_total_{0};
+    // The entry whose download failed ("" when none): its row offers the
+    // retry. Frame thread only.
+    std::string lang_job_failed_for_;
+    std::thread lang_worker_;
     // The in-app update checker: GitHub release -> verified zip -> staged
     // rename-swap onto /app0. The settings screen's "Software update" row
     // drives it; a crash mid-apply is resumed at init.
@@ -146,10 +219,22 @@ class App
     hui::ui::ListView juz_;
     hui::ui::ListView bookmarks_;
     hui::ui::ListView settings_;
+    hui::ui::ListView reciters_;
+    hui::ui::ListView languages_;
+    // The quick-settings menu: a right-edge sheet over the Mushaf carrying
+    // the reader's live choices (text sizes, translation, theme, repeat,
+    // reduced motion). Opened with Options on the reading screen; Options
+    // again or Circle closes it.
+    hui::ui::Sheet quick_sheet_;
+    hui::ui::ListView quick_list_;
     hui::gfx::DrawList list_;
 
     Screen screen_ = Screen::kHome;
     Screen return_screen_ = Screen::kHome;
+    // Where the reciter/language pickers were opened from: the Mushaf (via
+    // the quick menu) or Settings. Circle, and a pick that lands, go back
+    // there.
+    Screen picker_return_ = Screen::kSettings;
     ReadingPalette palette_ = dark_reading_palette();
     ReadingSettings reading_settings_;
     hui::ui::Theme theme_ = hui::ui::default_theme();

@@ -7,6 +7,10 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <unordered_map>
 #include <utility>
 
 namespace alquran
@@ -110,6 +114,11 @@ bool QuranDb::open(const std::string &path, std::string *error)
         info.translation = text(ayahs.stmt, 6);
         ayahs_.push_back(std::move(info));
     }
+    // Keep the bundled translation verbatim: a language pack swaps the
+    // strings in memory, and clearing the pack puts them back.
+    bundled_translation_.reserve(ayahs_.size());
+    for (const AyahInfo &info : ayahs_)
+        bundled_translation_.push_back(info.translation);
 
     Stmt juz;
     if (!juz.prepare(db_, "SELECT idx, sura, aya FROM juz_starts ORDER BY idx"))
@@ -225,6 +234,92 @@ std::span<const AyahInfo> QuranDb::page_ayahs(int page) const
         return {};
     return std::span<const AyahInfo>(ayahs_.data() + range.begin,
                                      static_cast<std::size_t>(range.end - range.begin));
+}
+
+void QuranDb::clear_translation_pack()
+{
+    const std::size_t count = std::min(ayahs_.size(), bundled_translation_.size());
+    for (std::size_t i = 0; i < count; ++i)
+        ayahs_[i].translation = bundled_translation_[i];
+    active_lang_.clear();
+    pack_coverage_ = 0;
+}
+
+bool QuranDb::load_translation_pack(const std::string &path, const std::string &lang_id,
+                                    std::string *error)
+{
+    // Start from the bundled English so re-loading a pack replaces rather
+    // than stacks on the previous one.
+    clear_translation_pack();
+    // C stdio, not <fstream>: the console's clean-room runtime carries no
+    // locale support, and iostream drags locale.cpp.o (whose strtoll_l the
+    // SDK stubs do not export) into the link.
+    std::FILE *input = std::fopen(path.c_str(), "rb");
+    if (input == nullptr)
+    {
+        if (error != nullptr)
+            *error = "pack: cannot open " + path;
+        return false;
+    }
+    // Tanzil text: "sura|aya|translation" per line. The map makes the load
+    // order-independent; a malformed or out-of-range line is skipped.
+    std::unordered_map<long long, std::string> by_verse;
+    std::string line;
+    char buffer[1024];
+    bool eof = false;
+    while (!eof)
+    {
+        line.clear();
+        bool newline = false;
+        while (!newline && !eof)
+        {
+            if (std::fgets(buffer, sizeof(buffer), input) == nullptr)
+            {
+                eof = true;
+                break;
+            }
+            line.append(buffer);
+            newline = line.find('\n') != std::string::npos;
+        }
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+            line.pop_back();
+        if (line.empty())
+            continue;
+        const std::size_t first = line.find('|');
+        if (first == std::string::npos)
+            continue;
+        const std::size_t second = line.find('|', first + 1);
+        if (second == std::string::npos)
+            continue;
+        const std::string text_value = line.substr(second + 1);
+        if (text_value.empty())
+            continue;
+        const int sura = std::atoi(line.substr(0, first).c_str());
+        const int aya = std::atoi(line.substr(first + 1, second - first - 1).c_str());
+        if (sura < 1 || sura > 114 || aya < 1 || aya > 286)
+            continue;
+        by_verse[static_cast<long long>(sura) * 1000 + aya] = text_value;
+    }
+    std::fclose(input);
+    int applied = 0;
+    for (AyahInfo &info : ayahs_)
+    {
+        const auto found = by_verse.find(static_cast<long long>(info.sura) * 1000 + info.aya);
+        if (found != by_verse.end())
+        {
+            info.translation = found->second;
+            ++applied;
+        }
+    }
+    if (applied == 0)
+    {
+        if (error != nullptr)
+            *error = "pack covers no verse of the Quran";
+        return false;
+    }
+    active_lang_ = lang_id;
+    pack_coverage_ = applied;
+    return true;
 }
 
 } // namespace alquran

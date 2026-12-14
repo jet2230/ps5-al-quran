@@ -104,10 +104,11 @@ $(HOST_UNIT_TEST): tests/test_quran.cpp src/quran/db.cpp src/quran/db.hpp \
 			$(HOST_TEST_LDFLAGS) -o $@
 
 # The update feature's pure modules (version compare, release scan, ZIP
-# reader) get their own host binary: no SQLite, no UI kit, just the modules
-# and the fixtures in tests/test_update.cpp.
+# reader) and the language registry scanner get their own host binary: no
+# SQLite, no UI kit, just the modules and the fixtures in tests/test_update.cpp.
 $(HOST_UPDATE_TEST): tests/test_update.cpp src/app/update_info.cpp src/app/update_info.hpp \
 		src/app/release_info.cpp src/app/release_info.hpp \
+		src/app/languages.cpp src/app/languages.hpp \
 		src/app/zip_extract.cpp src/app/zip_extract.hpp \
 		tools/setup-test-dependencies.sh | test-deps
 	@printf '%s\n' '==> [test-unit] Compiling the update-module host tests'
@@ -119,7 +120,7 @@ $(HOST_UPDATE_TEST): tests/test_update.cpp src/app/update_info.cpp src/app/updat
 		$(HOST_CXX) $(HOST_TEST_CXXFLAGS) -pthread -Isrc \
 			-isystem "$$gtest/googletest/include" \
 			tests/test_update.cpp src/app/update_info.cpp src/app/release_info.cpp \
-			src/app/zip_extract.cpp \
+			src/app/languages.cpp src/app/zip_extract.cpp \
 			$(@D)/gtest-all.o \
 			$(HOST_TEST_LDFLAGS) -lz -o $@
 

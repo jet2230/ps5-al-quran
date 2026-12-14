@@ -80,8 +80,8 @@ std::size_t write_callback(char *data, std::size_t size, std::size_t count, void
 
 } // namespace
 
-bool RecitationPlayer::init(const std::string &cache_dir, std::function<void(int, int)> on_advance,
-                            std::string *error)
+bool RecitationPlayer::init(const std::string &cache_dir, const Reciter &reciter,
+                            std::function<void(int, int)> on_advance, std::string *error)
 {
     // The data volume lives behind fakelib's nullfs layer and degrades to
     // "Device busy" while another title (EVO Player) holds it: writes then
@@ -90,7 +90,9 @@ bool RecitationPlayer::init(const std::string &cache_dir, std::function<void(int
     // took 120 s, and with EVO closed in an earlier session the same fetch
     // hung forever). The install volume (/app0) is real disk — fast, and
     // the cache then persists across sessions — so prefer it when writable.
-    cache_dir_ = cache_dir;
+    // Each reciter's verses live in their own subdirectory of the base, so
+    // switching reciters never mixes two sources' caches.
+    cache_root_ = cache_dir;
     constexpr const char *kPreferred = "/app0/audio";
     if (hui::save::ensure_directory(kPreferred))
     {
@@ -104,16 +106,20 @@ bool RecitationPlayer::init(const std::string &cache_dir, std::function<void(int
         }
         if (writable)
         {
-            cache_dir_ = kPreferred;
-            hui::sys::log("[recitation] cache dir: %s (install volume)", cache_dir_.c_str());
+            cache_root_ = kPreferred;
+            hui::sys::log("[recitation] cache dir: %s (install volume)", cache_root_.c_str());
         }
         else
             hui::sys::log("[recitation] cache: %s not writable; using %s", kPreferred,
-                          cache_dir.c_str());
+                          cache_root_.c_str());
     }
     else
         hui::sys::log("[recitation] cache: %s not creatable; using %s", kPreferred,
-                      cache_dir.c_str());
+                      cache_root_.c_str());
+    reciter_id_ = reciter.id;
+    reciter_folder_ = reciter.folder;
+    reciter_mirror_ = reciter.mirror;
+    cache_dir_ = cache_root_ + "/" + reciter_id_;
     on_advance_ = std::move(on_advance);
     if (!hui::save::ensure_directory(cache_dir_) && error != nullptr)
     {
@@ -177,7 +183,36 @@ void RecitationPlayer::attach(hui::audio::Mixer &mixer)
 
 std::string RecitationPlayer::cached_path(int surah, int ayah) const
 {
+    // The download thread swaps the cache directory under mutex_ when the
+    // reciter changes; this const read takes the same lock.
+    std::lock_guard<std::mutex> lock(mutex_);
     return cache_dir_ + "/" + recitation_file_name(surah, ayah);
+}
+
+// Switches the streaming source: playback stops, the cache moves to the new
+// reciter's subdirectory, and both worker threads pick the new folders up on
+// their next pass (they read them under mutex_). Verses already cached under
+// another reciter stay where they are — the cache is disposable either way.
+bool RecitationPlayer::set_reciter(const Reciter &reciter, std::string *error)
+{
+    const std::string new_dir = cache_root_ + "/" + reciter.id;
+    if (!hui::save::ensure_directory(new_dir))
+    {
+        if (error != nullptr)
+            *error = "recitation: cannot create " + new_dir;
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stop_locked();
+        cache_dir_ = new_dir;
+        reciter_id_ = reciter.id;
+        reciter_folder_ = reciter.folder;
+        reciter_mirror_ = reciter.mirror;
+    }
+    ring_.drain();
+    hui::sys::log("[recitation] reciter -> %s (%s)", reciter.id, reciter.folder);
+    return true;
 }
 
 bool RecitationPlayer::cached(int surah, int ayah) const
@@ -536,26 +571,35 @@ void RecitationPlayer::download_loop()
             char error_buffer[CURL_ERROR_SIZE] = {0};
             const auto fetch_started = std::chrono::steady_clock::now();
             hui::sys::log("[recitation] fetching %03d%03d", t.surah, t.ayah);
+            // The reciter's folders are read under the mutex: a switch
+            // mid-fetch must not mix two reciters' URLs in one verse.
+            std::string folder;
+            std::string mirror;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                folder = reciter_folder_;
+                mirror = reciter_mirror_;
+            }
+            const std::string primary = recitation_url(t.surah, t.ayah, folder);
             bool used_mirror = false;
-            CURLcode code =
-                fetch_to_tmp(recitation_url(t.surah, t.ayah), tmp, ca_path_, error_buffer);
-            if (code != CURLE_OK)
+            CURLcode code = fetch_to_tmp(primary, tmp, ca_path_, error_buffer);
+            if (code != CURLE_OK && !mirror.empty())
             {
                 // Primary host failed (throttle, blip, DNS): the mirror carries
                 // byte-identical files, so retry there before this verse
                 // counts as a failure.
                 hui::sys::log("[recitation] fetch %s failed (%d: %s); trying mirror",
-                              recitation_url(t.surah, t.ayah).c_str(), static_cast<int>(code),
+                              primary.c_str(), static_cast<int>(code),
                               error_buffer[0] != '\0' ? error_buffer : curl_easy_strerror(code));
                 std::memset(error_buffer, 0, CURL_ERROR_SIZE);
                 used_mirror = true;
-                code = fetch_to_tmp(recitation_mirror_url(t.surah, t.ayah), tmp, ca_path_,
+                code = fetch_to_tmp(recitation_mirror_url(t.surah, t.ayah, mirror), tmp, ca_path_,
                                     error_buffer);
             }
             if (code != CURLE_OK)
             {
-                hui::sys::log("[recitation] fetch %s failed on both hosts (%d: %s)",
-                              recitation_url(t.surah, t.ayah).c_str(), static_cast<int>(code),
+                hui::sys::log("[recitation] fetch %03d%03d failed (%d: %s)", t.surah, t.ayah,
+                              static_cast<int>(code),
                               error_buffer[0] != '\0' ? error_buffer : curl_easy_strerror(code));
                 std::lock_guard<std::mutex> lock(mutex_);
                 // Only the reader's current target moves the player to kError.

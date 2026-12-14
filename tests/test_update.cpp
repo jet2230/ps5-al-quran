@@ -5,6 +5,7 @@
 // Copyright (C) 2026 Al-Quran contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "app/languages.hpp"
 #include "app/release_info.hpp"
 #include "app/update_info.hpp"
 #include "app/zip_extract.hpp"
@@ -25,6 +26,7 @@
 namespace
 {
 
+using alquran::parse_language_registry;
 using alquran::update::find_json_string;
 using alquran::update::is_newer_release;
 using alquran::update::parse_latest_release;
@@ -176,6 +178,79 @@ TEST(ParseLatestRelease, RefusesEverythingThatIsNotARelease)
     EXPECT_FALSE(parse_latest_release(R"({"message":"Not Found"})", "PPSA99040.zip", &info));
     // An HTML error page from a captive portal or a proxy.
     EXPECT_FALSE(parse_latest_release("<html><body>403</body></html>", "PPSA99040.zip", &info));
+}
+
+// ---- the language registry ----
+
+TEST(ParseLanguageRegistry, ReadsThePickerShape)
+{
+    const std::string json = R"({
+  "version": 1,
+  "entries": [
+    {"id": "en.sahih", "lang": "en", "name": "Saheeh International",
+     "file": "en.sahih.txt", "url": "https://example.invalid/en.sahih.txt",
+     "size": 1048576, "sha256": "ABCDEF0123456789", "lines": 6236, "bundled": true},
+    {"id": "ur.jalandhry", "lang": "ur", "name": "Jalandhry",
+     "file": "ur.jalandhry.txt", "url": "https://example.invalid/ur.jalandhry.txt",
+     "size": 2097152, "sha256": "0011223344556677", "lines": 6236}
+  ]
+})";
+    std::vector<alquran::LangEntry> entries;
+    std::string error = "unchanged";
+    ASSERT_TRUE(parse_language_registry(json, &entries, &error)) << error;
+    ASSERT_EQ(entries.size(), 2u);
+    EXPECT_EQ(entries[0].id, "en.sahih");
+    EXPECT_EQ(entries[0].lang, "en");
+    EXPECT_EQ(entries[0].name, "Saheeh International");
+    EXPECT_EQ(entries[0].file, "en.sahih.txt");
+    EXPECT_EQ(entries[0].size, 1048576LL);
+    EXPECT_EQ(entries[0].sha256, "abcdef0123456789"); // normalised to lower case
+    EXPECT_EQ(entries[0].lines, 6236);
+    EXPECT_TRUE(entries[0].bundled);
+    // The second entry omits `bundled`: absent means false, and the optional
+    // fields fall back to the id when missing.
+    EXPECT_FALSE(entries[1].bundled);
+    EXPECT_EQ(entries[1].size, 2097152LL);
+}
+
+TEST(ParseLanguageRegistry, FallsBackForOptionalFields)
+{
+    const std::string json = R"({"entries":[
+      {"id":"fr.hamidullah","file":"fr.txt","url":"https://example.invalid/fr.txt",
+       "sha256":"aa bb"}]})";
+    std::vector<alquran::LangEntry> entries;
+    std::string error;
+    ASSERT_TRUE(parse_language_registry(json, &entries, &error)) << error;
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries[0].lang, "fr.hamidullah"); // falls back to the id
+    EXPECT_EQ(entries[0].name, "fr.hamidullah");
+    EXPECT_EQ(entries[0].size, 0LL);
+    EXPECT_EQ(entries[0].lines, 0);
+    EXPECT_FALSE(entries[0].bundled);
+}
+
+TEST(ParseLanguageRegistry, RefusesRegistriesThatCouldInstallBadPacks)
+{
+    std::vector<alquran::LangEntry> entries;
+    std::string error;
+    const std::string bad[] = {
+        "",                                                  // nothing at all
+        "{}",                                                // no entries key
+        R"({"entries":[]})",                                 // an empty list
+        R"({"entries":"nope"})",                             // entries is not an array
+        R"({"entries":[{"lang":"en"}]})",                    // no id
+        R"({"entries":[{"id":"en.sahih"}]})",                // no file
+        R"({"entries":[{"id":"en.sahih","file":"f.txt"}]})", // no url
+        // No sha256: an unverifiable pack must never install.
+        R"({"entries":[{"id":"en.sahih","file":"f.txt","url":"u"}]})",
+    };
+    for (const std::string &json : bad)
+    {
+        entries.clear();
+        EXPECT_FALSE(parse_language_registry(json, &entries, &error)) << json;
+        EXPECT_TRUE(entries.empty());
+        EXPECT_FALSE(error.empty()) << json;
+    }
 }
 
 // ---- the ZIP reader ----

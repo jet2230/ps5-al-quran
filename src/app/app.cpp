@@ -4,13 +4,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "app/app.hpp"
+#include "app/pack_fetch.hpp"
 #include "app/uthmani_text.hpp"
+#include "core/save_file.hpp"
 #include "core/version.hpp"
 #include "platform/ps5/system.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <vector>
@@ -37,6 +43,32 @@ int tag_of(const hui::ui::ListItem &item)
     return item.tag;
 }
 
+// Where the language registry lives: an asset of this repo's langpacks
+// release. The dev override file (same idea as the updater's) redirects the
+// whole check at a LAN rig for testing.
+constexpr const char *kLanguagesUrl =
+    "https://github.com/jet2230/ps5-al-quran/releases/download/langpacks-v1/languages.json";
+constexpr const char *kDevLanguagesUrlPath = "/app0/update/dev-languages-url.txt";
+
+std::string trim(const std::string &value)
+{
+    std::size_t begin = 0;
+    std::size_t end = value.size();
+    while (begin < end && std::isspace(static_cast<unsigned char>(value[begin])))
+        ++begin;
+    while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])))
+        --end;
+    return value.substr(begin, end - begin);
+}
+
+bool file_exists(const std::string &path)
+{
+    struct stat info
+    {
+    };
+    return stat(path.c_str(), &info) == 0;
+}
+
 } // namespace
 
 bool App::init(const std::string &db_path, const std::string &store_path,
@@ -52,6 +84,12 @@ bool App::init(const std::string &db_path, const std::string &store_path,
         return false;
     if (!store_.open(store_path, error))
         return false;
+    // Downloaded language packs live next to the user store: the store
+    // survives app updates, which swap /app0 out from under everything else.
+    const std::size_t store_slash = store_path.find_last_of('/');
+    translations_dir_ = store_slash == std::string::npos
+                            ? std::string("/download0/alquran/translations")
+                            : store_path.substr(0, store_slash) + "/translations";
 
     reading_.set_db(&db_);
     reading_.set_fonts(fonts);
@@ -73,6 +111,25 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     load_settings();
     apply_settings();
 
+    // The saved translation, when its pack is on disk: the swap happens in
+    // memory before the first frame, so the Mushaf never shows a mix of two
+    // languages. A pack that fails to load leaves the bundled English.
+    if (!translation_lang_.empty() && translation_lang_ != "en.sahih")
+    {
+        const std::string pack = translation_pack_path(translation_lang_ + ".txt");
+        std::string pack_error;
+        if (db_.load_translation_pack(pack, translation_lang_, &pack_error))
+            hui::sys::log("[languages] pack %s loaded (%d verses)", translation_lang_.c_str(),
+                          db_.pack_coverage());
+        else
+        {
+            hui::sys::log("[languages] pack %s failed to load: %s; keeping English",
+                          translation_lang_.c_str(), pack_error.c_str());
+            translation_lang_.clear();
+            translation_lang_label_ = "English · Saheeh International";
+        }
+    }
+
     // A previous session may have died mid-apply: the staging folder and
     // its manifest survived, so finish the swap before the first frame.
     // File work only -- no network, no UI.
@@ -86,9 +143,12 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     const std::string cache_dir = slash == std::string::npos
                                       ? std::string("/download0/alquran/audio")
                                       : store_path.substr(0, slash) + "/audio";
+    const Reciter *reciter = find_reciter(reciter_id_);
+    if (reciter == nullptr)
+        reciter = &default_reciter();
     std::string recite_error;
     if (!recitation_->init(
-            cache_dir, [this](int surah, int ayah) { advance_recitation(surah, ayah); },
+            cache_dir, *reciter, [this](int surah, int ayah) { advance_recitation(surah, ayah); },
             &recite_error))
     {
         hui::sys::log("[alquran] recitation disabled: %s", recite_error.c_str());
@@ -104,11 +164,30 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     style_list(juz_, 80.0f, 27.0f);
     style_list(bookmarks_, 84.0f, 27.0f);
     style_list(settings_, 84.0f, 27.0f);
+    style_list(reciters_, 84.0f, 27.0f);
+    style_list(languages_, 72.0f, 23.0f);
+    style_list(quick_list_, 72.0f, 23.0f);
     surahs_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
     juz_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
     bookmarks_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
     settings_.set_bounds({kSafeMargin, 260.0f, 820.0f, 560.0f});
+    reciters_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
+    languages_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
     home_.set_bounds({kSafeMargin, 320.0f, 820.0f, 620.0f});
+
+    // The quick-settings sheet: a right-edge drawer over the Mushaf. Its
+    // content is the quick list; the sheet itself only wants the back
+    // button, so every other input is forwarded to the list (see update()).
+    // The content rect is the panel's resting place, so the bounds are set
+    // once here and stay valid through the slide.
+    quick_sheet_.style.theme = theme_;
+    quick_sheet_.style.edge = hui::ui::SheetEdge::right;
+    quick_sheet_.style.size = 620.0f;
+    quick_sheet_.style.sounds.rumble = 0.0f;
+    quick_sheet_.set_title("Quick settings");
+    quick_sheet_.content = [this](hui::ui::Canvas &canvas, const hui::gfx::Rect &, float)
+    { quick_list_.draw(canvas); };
+    quick_list_.set_bounds(quick_sheet_.content_rect());
 
     // Search: the kit's standard form. The provider runs the Quran-wide
     // search and keeps its priority order (chapter, juz, page, verse, name,
@@ -155,6 +234,17 @@ void App::load_settings()
     const std::string translation = store_.get_setting("translation_size", "");
     reading_settings_.translation_size =
         translation.empty() ? 26.0f : static_cast<float>(std::atof(translation.c_str()));
+    reading_settings_.reduced_motion = store_.get_setting("reduced_motion", "0") != "0";
+    reciter_id_ = store_.get_setting("reciter", "yasser");
+    translation_lang_ = store_.get_setting("translation_lang", "");
+    translation_lang_label_ = store_.get_setting("translation_lang_label", "");
+    if (translation_lang_label_.empty())
+    {
+        if (translation_lang_.empty() || translation_lang_ == "en.sahih")
+            translation_lang_label_ = "English · Saheeh International";
+        else
+            translation_lang_label_ = translation_lang_;
+    }
 }
 
 void App::persist_settings()
@@ -163,6 +253,10 @@ void App::persist_settings()
     store_.set_setting("show_translation", reading_settings_.show_translation ? "1" : "0");
     store_.set_setting("arabic_size", std::to_string(reading_settings_.arabic_size));
     store_.set_setting("translation_size", std::to_string(reading_settings_.translation_size));
+    store_.set_setting("reduced_motion", reading_settings_.reduced_motion ? "1" : "0");
+    store_.set_setting("reciter", reciter_id_);
+    store_.set_setting("translation_lang", translation_lang_);
+    store_.set_setting("translation_lang_label", translation_lang_label_);
 }
 
 void App::apply_settings()
@@ -171,11 +265,13 @@ void App::apply_settings()
     theme_ = pick_theme(reading_settings_.dark);
     reading_.set_palette(palette_);
     reading_.set_settings(reading_settings_);
-    for (hui::ui::ListView *list : {&home_, &surahs_, &juz_, &bookmarks_, &settings_})
+    for (hui::ui::ListView *list :
+         {&home_, &surahs_, &juz_, &bookmarks_, &settings_, &reciters_, &languages_, &quick_list_})
         list->style.theme = theme_;
     search_field_.style.theme = theme_;
     search_keyboard_.style.theme = theme_;
     restart_dialog_.style.theme = theme_;
+    quick_sheet_.style.theme = theme_;
 }
 
 hui::ui::Theme App::pick_theme(bool dark)
@@ -282,6 +378,7 @@ void App::cycle_arabic_size()
     persist_settings();
     apply_settings();
     rebuild_settings();
+    rebuild_quick();
 }
 
 void App::cycle_translation_size()
@@ -295,6 +392,15 @@ void App::cycle_translation_size()
     persist_settings();
     apply_settings();
     rebuild_settings();
+    rebuild_quick();
+}
+
+void App::toggle_reduced_motion()
+{
+    reading_settings_.reduced_motion = !reading_settings_.reduced_motion;
+    persist_settings();
+    apply_settings();
+    rebuild_quick();
 }
 
 // ---- navigation ----
@@ -344,6 +450,51 @@ void App::show_settings()
     settings_.set_active(true);
     settings_.set_focus(0);
     settings_.enter();
+}
+
+// The two picker screens open from Settings and from the quick menu; they
+// remember which (picker_return_) so Circle — and a pick that lands — go
+// back there. The recitation keeps playing behind either one.
+void App::show_reciters()
+{
+    picker_return_ = screen_;
+    screen_ = Screen::kReciters;
+    rebuild_reciters();
+    reciters_.set_active(true);
+    reciters_.set_focus(0);
+    reciters_.enter();
+}
+
+// Circle on a picker: back to wherever it was opened from. Settings is
+// re-entered with return_screen_ preserved — that slot belongs to the
+// reading screen, and a picker detour must not steal it (a stolen slot
+// would dump the reader on a picker the next time they left the Mushaf).
+void App::leave_picker(hui::ui::Feedback &feedback)
+{
+    if (picker_return_ == Screen::kReading)
+        screen_ = Screen::kReading;
+    else
+    {
+        const Screen back = return_screen_;
+        show_settings();
+        return_screen_ = back;
+    }
+    feedback.play(hui::audio::Cue::back);
+}
+
+void App::show_languages()
+{
+    picker_return_ = screen_;
+    screen_ = Screen::kLanguages;
+    // The registry itself downloads on demand: first open pulls it, a
+    // failed pull is not retried until the reader asks (the retry row).
+    if (lang_entries_.empty() && lang_job_ == LangJob::kNone && !lang_worker_.joinable() &&
+        !lang_registry_failed_)
+        start_lang_fetch();
+    rebuild_languages();
+    languages_.set_active(true);
+    languages_.set_focus(0);
+    languages_.enter();
 }
 
 void App::enter_reading(int sura, int aya)
@@ -413,6 +564,7 @@ void App::toggle_theme()
     apply_settings();
     rebuild_home();
     rebuild_settings();
+    rebuild_quick();
 }
 
 // ---- list contents ----
@@ -559,19 +711,497 @@ void App::rebuild_settings()
     };
     items.push_back(row("Theme", "The appearance of every screen",
                         reading_settings_.dark ? "Dark" : "Light", 0));
-    items.push_back(row("Translation", "English beneath each verse",
+    items.push_back(row("Translation", "The translation beneath each verse",
                         reading_settings_.show_translation ? "On" : "Off", 1));
+    items.push_back(row("Translation language", "Choose one; its pack downloads on selection",
+                        translation_lang_label_, 2));
+    items.push_back(row("Reciter", "Who recites the verses", current_reciter_label(), 3));
     items.push_back(row("Arabic text", "The size of the Quran itself",
-                        arabic_size_label(reading_settings_.arabic_size), 2));
-    items.push_back(row("Translation text", "The size of the English",
-                        translation_size_label(reading_settings_.translation_size), 3));
+                        arabic_size_label(reading_settings_.arabic_size), 4));
+    items.push_back(row("Translation text", "The size of the translation",
+                        translation_size_label(reading_settings_.translation_size), 5));
     items.push_back(row("About",
-                        "by Zahir Ali  ·  jet2230@gmail.com  ·  Tanzil text  ·  Yasser "
-                        "Ad-Dussary",
-                        about_version_, 4));
+                        "by Zahir Ali  ·  jet2230@gmail.com  ·  text: Tanzil "
+                        "(tanzil.net/trans)  ·  audio: everyayah.com",
+                        about_version_, 6));
     items.push_back(row("Software update", "New versions from the project's GitHub releases",
-                        updater_.status_text(), 5));
+                        updater_.status_text(), 7));
     settings_.set_items(items);
+}
+
+// The quick menu's rows: the reading screen's live choices, each showing
+// its current value. Every row changes in place — the Reciter and Language
+// rows are the exception: they jump to their picker screens. The values are
+// rebuilt after each change, and the menu never has to be reopened to see
+// its effect.
+void App::rebuild_quick()
+{
+    std::vector<hui::ui::ListItem> items;
+    auto row = [](const char *title, const std::string &subtitle, const std::string &value, int tag)
+    {
+        hui::ui::ListItem item;
+        item.title = title;
+        item.subtitle = subtitle;
+        item.value = value;
+        item.tag = tag;
+        return item;
+    };
+    items.push_back(row("Arabic text", "The size of the Quran itself",
+                        arabic_size_label(reading_settings_.arabic_size), 0));
+    items.push_back(row("Translation text", "The size of the translation",
+                        translation_size_label(reading_settings_.translation_size), 1));
+    items.push_back(row("Translation", "The translation beneath each verse",
+                        reading_settings_.show_translation ? "On" : "Off", 2));
+    items.push_back(row("Theme", "The appearance of every screen",
+                        reading_settings_.dark ? "Dark" : "Light", 3));
+    hui::ui::ListItem repeat =
+        row("Repeat", "Where the recitation goes when a verse ends", "Off", 4);
+    if (recitation_ != nullptr)
+    {
+        switch (recitation_->repeat())
+        {
+        case RecitationPlayer::Repeat::kAyah:
+            repeat.value = "Ayah";
+            break;
+        case RecitationPlayer::Repeat::kSurah:
+            repeat.value = "Surah";
+            break;
+        case RecitationPlayer::Repeat::kNone:
+            break;
+        }
+    }
+    repeat.disabled = recitation_ == nullptr;
+    items.push_back(std::move(repeat));
+    items.push_back(row("Reduced motion", "Instant scrolling instead of gliding",
+                        reading_settings_.reduced_motion ? "On" : "Off", 5));
+    items.push_back(row("Reciter", "Who recites the verses", current_reciter_label(), 6));
+    items.push_back(
+        row("Language", "Translation shown beneath the Arabic", translation_lang_label_, 7));
+    hui::ui::ListItem hint;
+    hint.header = true; // a section line: the focus skips it
+    hint.title = "Cross changes  ·  Circle or Options closes";
+    items.push_back(std::move(hint));
+    quick_list_.set_items(items);
+}
+
+void App::open_quick_menu(hui::ui::Feedback &feedback)
+{
+    rebuild_quick();
+    quick_list_.set_focus(0);
+    quick_sheet_.open(feedback);
+}
+
+void App::close_quick_menu(hui::ui::Feedback &feedback)
+{
+    quick_sheet_.close(feedback);
+}
+
+// One Cross on a focused row: the change happens now — the row mutates the
+// settings, persists them and re-applies, and the Mushaf behind the sheet
+// re-lays itself out on its next draw. The recitation runs on its own
+// threads, so nothing here ever stops the audio.
+void App::apply_quick_row(hui::ui::Event event, hui::ui::Feedback &feedback)
+{
+    if (event != hui::ui::Event::activated)
+        return;
+    switch (tag_of(quick_list_.item(quick_list_.focus())))
+    {
+    case 0:
+        cycle_arabic_size();
+        feedback.play(hui::audio::Cue::slider);
+        break;
+    case 1:
+        cycle_translation_size();
+        feedback.play(hui::audio::Cue::slider);
+        break;
+    case 2:
+        reading_settings_.show_translation = !reading_settings_.show_translation;
+        persist_settings();
+        apply_settings();
+        rebuild_settings();
+        rebuild_quick();
+        feedback.play(hui::audio::Cue::toggle);
+        break;
+    case 3:
+        toggle_theme();
+        feedback.play(hui::audio::Cue::toggle);
+        break;
+    case 4:
+        if (recitation_ != nullptr)
+        {
+            recitation_->cycle_repeat();
+            rebuild_quick();
+        }
+        feedback.play(hui::audio::Cue::toggle);
+        break;
+    case 5:
+        toggle_reduced_motion();
+        feedback.play(hui::audio::Cue::toggle);
+        break;
+    case 6:
+        // The two picker screens: the sheet closes (its animation finishes
+        // over the new screen) and the picker takes the frame.
+        close_quick_menu(feedback);
+        show_reciters();
+        feedback.play(hui::audio::Cue::open);
+        break;
+    case 7:
+        close_quick_menu(feedback);
+        show_languages();
+        feedback.play(hui::audio::Cue::open);
+        break;
+    default:
+        feedback.play(hui::audio::Cue::error);
+        break;
+    }
+}
+
+// ---- reciters & translation languages ----
+
+std::string App::current_reciter_label() const
+{
+    const Reciter *rec = find_reciter(reciter_id_);
+    return rec != nullptr ? rec->label : default_reciter().label;
+}
+
+std::string App::translation_pack_path(const std::string &file) const
+{
+    return translations_dir_ + "/" + file;
+}
+
+void App::rebuild_reciters()
+{
+    std::vector<hui::ui::ListItem> items;
+    for (std::size_t i = 0; i < reciters().size(); ++i)
+    {
+        const Reciter &rec = reciters()[i];
+        hui::ui::ListItem item;
+        item.title = rec.label;
+        item.subtitle = "Streaming recitation";
+        item.value = rec.id == reciter_id_ ? "Selected" : std::string();
+        item.tag = static_cast<int>(i);
+        items.push_back(std::move(item));
+    }
+    reciters_.set_items(items);
+}
+
+// The row's value says what the reader would pay to select this entry:
+// nothing for the bundled English or an installed pack, a download for the
+// rest — with the running percent while one is in flight.
+std::string App::lang_value_for(const LangEntry &entry) const
+{
+    if (translation_lang_ == entry.id)
+        return "Selected";
+    if (entry.bundled)
+        return "Bundled";
+    if (file_exists(translation_pack_path(entry.file)))
+        return "Downloaded";
+    if (lang_job_ == LangJob::kDownloading && lang_job_entry_ == entry.id)
+    {
+        const long long total = lang_job_total_.load(std::memory_order_relaxed);
+        const long long got = lang_job_got_.load(std::memory_order_relaxed);
+        if (total > 0)
+            return "Downloading " + std::to_string(got * 100 / total) + "%";
+        return "Downloading";
+    }
+    if (lang_job_failed_for_ == entry.id)
+        return "Failed · Cross retries";
+    if (entry.size > 0)
+    {
+        char megabytes[24];
+        std::snprintf(megabytes, sizeof(megabytes), "%.1f MB",
+                      static_cast<double>(entry.size) / 1000000.0);
+        return megabytes;
+    }
+    return {};
+}
+
+void App::rebuild_languages()
+{
+    std::vector<hui::ui::ListItem> items;
+    if (lang_entries_.empty())
+    {
+        hui::ui::ListItem status;
+        if (lang_job_ == LangJob::kFetching)
+        {
+            status.header = true; // the focus skips it: there is nothing to pick yet
+            status.title = "Loading the language list…";
+        }
+        else if (lang_registry_failed_)
+        {
+            status.title = "Language list unavailable";
+            status.subtitle = lang_job_error_;
+            status.value = "Cross retries";
+            status.tag = -1;
+        }
+        else
+        {
+            status.header = true;
+            status.title = "No languages loaded";
+        }
+        items.push_back(status);
+        languages_.set_items(items);
+        return;
+    }
+    for (std::size_t i = 0; i < lang_entries_.size(); ++i)
+    {
+        const LangEntry &entry = lang_entries_[i];
+        hui::ui::ListItem item;
+        item.title = entry.name;
+        item.subtitle = entry.lang;
+        item.value = lang_value_for(entry);
+        item.tag = static_cast<int>(i);
+        items.push_back(std::move(item));
+    }
+    languages_.set_items(items);
+}
+
+// Selecting a reciter: the player stops, the cache moves to the new
+// reciter's subdirectory, and the choice persists. The audio picks the new
+// source up on its next verse; nothing else in the app changes.
+void App::select_reciter(std::size_t index)
+{
+    const std::vector<Reciter> &list = reciters();
+    if (index >= list.size())
+        return;
+    const Reciter &rec = list[index];
+    if (rec.id == reciter_id_)
+        return;
+    std::string error;
+    if (recitation_ != nullptr && !recitation_->set_reciter(rec, &error))
+    {
+        hui::sys::log("[recitation] switch to %s failed: %s", rec.id, error.c_str());
+        return;
+    }
+    reciter_id_ = rec.id;
+    persist_settings();
+    rebuild_reciters();
+    rebuild_settings();
+    rebuild_quick();
+    hui::sys::log("[alquran] reciter -> %s", reciter_id_.c_str());
+}
+
+// Selecting a language: the bundled English swaps in memory with no
+// download; an installed pack loads from disk; anything else starts the
+// verified download (the worker's outcome lands in poll_lang_job).
+void App::select_language(std::size_t index)
+{
+    if (index >= lang_entries_.size())
+        return;
+    const LangEntry &entry = lang_entries_[index];
+    if (translation_lang_ == entry.id)
+        return;
+    if (entry.bundled)
+    {
+        db_.clear_translation_pack();
+        translation_lang_ = entry.id;
+        translation_lang_label_ = entry.lang + " · " + entry.name;
+        persist_settings();
+        rebuild_languages();
+        rebuild_settings();
+        rebuild_quick();
+        return;
+    }
+    const std::string path = translation_pack_path(entry.file);
+    if (file_exists(path))
+    {
+        std::string error;
+        if (db_.load_translation_pack(path, entry.id, &error))
+        {
+            translation_lang_ = entry.id;
+            translation_lang_label_ = entry.lang + " · " + entry.name;
+            persist_settings();
+            hui::sys::log("[languages] %s selected (%d verses)", entry.id.c_str(),
+                          db_.pack_coverage());
+        }
+        else
+        {
+            hui::sys::log("[languages] pack %s failed to load: %s", entry.id.c_str(),
+                          error.c_str());
+            lang_job_failed_for_ = entry.id;
+        }
+        rebuild_languages();
+        return;
+    }
+    if (lang_job_ != LangJob::kNone || lang_worker_.joinable())
+        return; // one transfer at a time; the running row shows its progress
+    start_lang_download(entry);
+}
+
+// The registry fetch: one worker, one URL (dev override first), parsed on
+// the worker so a malformed registry never touches the frame thread.
+void App::start_lang_fetch()
+{
+    if (lang_job_ != LangJob::kNone || lang_worker_.joinable())
+        return;
+    lang_job_entry_.clear();
+    lang_job_error_.clear();
+    lang_job_ = LangJob::kFetching;
+    lang_worker_ = std::thread(
+        [this]
+        {
+            std::string url = kLanguagesUrl;
+            std::string dev;
+            if (hui::save::read_file(kDevLanguagesUrlPath, &dev, 4096))
+            {
+                dev = trim(dev);
+                if (!dev.empty())
+                {
+                    url = dev;
+                    hui::sys::log("[languages] dev override: %s", url.c_str());
+                }
+            }
+            std::string body;
+            std::string error;
+            if (fetch::fetch_string(url, &body, &error))
+            {
+                std::vector<LangEntry> entries;
+                if (parse_language_registry(body, &entries, &error))
+                {
+                    pending_registry_ = std::move(entries);
+                    lang_job_ = LangJob::kRegistryReady;
+                    return;
+                }
+                lang_job_error_ = "registry: " + error;
+            }
+            else
+                lang_job_error_ = error;
+            lang_job_ = LangJob::kFailed;
+        });
+}
+
+// The pack download: to a .part name, verified against the registry's
+// sha256, renamed into place only when the digest matches. An unverifiable
+// file never installs — the same rule the update manager enforces on the
+// store zip.
+void App::start_lang_download(const LangEntry &entry)
+{
+    if (lang_job_ != LangJob::kNone || lang_worker_.joinable())
+        return;
+    if (!hui::save::ensure_directory(translations_dir_))
+    {
+        hui::sys::log("[languages] cannot create %s", translations_dir_.c_str());
+        return;
+    }
+    lang_job_entry_ = entry.id;
+    lang_job_error_.clear();
+    lang_job_failed_for_.clear();
+    lang_job_got_ = 0;
+    lang_job_total_ = entry.size;
+    lang_job_ = LangJob::kDownloading;
+    const std::string dest = translation_pack_path(entry.file);
+    const std::string tmp = dest + ".part";
+    lang_worker_ = std::thread(
+        [this, entry, dest, tmp]
+        {
+            std::string error;
+            if (fetch::fetch_file(entry.url, tmp, &lang_job_got_, &error))
+            {
+                std::string digest;
+                if (fetch::sha256_file(tmp, &digest, &error))
+                {
+                    if (digest == entry.sha256)
+                    {
+                        if (std::rename(tmp.c_str(), dest.c_str()) == 0)
+                        {
+                            lang_job_ = LangJob::kApplied;
+                            return;
+                        }
+                        error = "cannot move the pack into place";
+                    }
+                    else
+                        error = "sha256 mismatch";
+                }
+                std::remove(tmp.c_str());
+            }
+            lang_job_error_ = error;
+            lang_job_ = LangJob::kFailed;
+        });
+}
+
+// The frame thread's side of the language worker: in-flight jobs refresh
+// the downloading row's percent; finished jobs are reaped and their payloads
+// applied here, because a pack load swaps the strings the Mushaf and search
+// read and must never race them.
+void App::poll_lang_job()
+{
+    const LangJob job = lang_job_.load(std::memory_order_acquire);
+    if (job == LangJob::kNone)
+        return;
+    if (job == LangJob::kFetching || job == LangJob::kDownloading)
+    {
+        if (job == LangJob::kDownloading && screen_ == Screen::kLanguages)
+        {
+            for (std::size_t i = 0; i < lang_entries_.size(); ++i)
+            {
+                if (lang_entries_[i].id == lang_job_entry_)
+                {
+                    languages_.item(static_cast<int>(i)).value = lang_value_for(lang_entries_[i]);
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    if (lang_worker_.joinable())
+        lang_worker_.join();
+    if (job == LangJob::kRegistryReady)
+    {
+        lang_entries_ = std::move(pending_registry_);
+        pending_registry_.clear();
+        lang_registry_failed_ = false;
+        lang_job_ = LangJob::kNone;
+        hui::sys::log("[languages] registry loaded: %zu translations", lang_entries_.size());
+        rebuild_languages();
+        rebuild_settings();
+        rebuild_quick();
+    }
+    else if (job == LangJob::kApplied)
+    {
+        std::string file = lang_job_entry_ + ".txt";
+        for (const LangEntry &entry : lang_entries_)
+            if (entry.id == lang_job_entry_)
+            {
+                file = entry.file;
+                break;
+            }
+        std::string error;
+        if (db_.load_translation_pack(translation_pack_path(file), lang_job_entry_, &error))
+        {
+            translation_lang_ = lang_job_entry_;
+            for (const LangEntry &entry : lang_entries_)
+                if (entry.id == lang_job_entry_)
+                {
+                    translation_lang_label_ = entry.lang + " · " + entry.name;
+                    break;
+                }
+            persist_settings();
+            hui::sys::log("[languages] %s applied (%d of 6236 verses)", lang_job_entry_.c_str(),
+                          db_.pack_coverage());
+        }
+        else
+        {
+            hui::sys::log("[languages] pack %s failed to load: %s", lang_job_entry_.c_str(),
+                          error.c_str());
+            lang_job_failed_for_ = lang_job_entry_;
+        }
+        lang_job_ = LangJob::kNone;
+        rebuild_languages();
+        rebuild_settings();
+        rebuild_quick();
+    }
+    else // kFailed
+    {
+        hui::sys::log("[languages] %s failed: %s",
+                      lang_job_entry_.empty() ? "registry fetch" : lang_job_entry_.c_str(),
+                      lang_job_error_.c_str());
+        if (lang_job_entry_.empty())
+            lang_registry_failed_ = true;
+        else
+            lang_job_failed_for_ = lang_job_entry_;
+        lang_job_ = LangJob::kNone;
+        rebuild_languages();
+    }
 }
 
 // ---- the frame ----
@@ -625,6 +1255,15 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         return;
     }
     restart_dialog_.update(dt);
+
+    // The quick sheet keeps animating while a screen change carries it out
+    // from under it (the Reciter and Language rows jump straight to their
+    // pickers), and the language worker's outcomes land here: a pack load
+    // swaps the strings the Mushaf and search read, so it happens on this
+    // thread only.
+    if (quick_sheet_.visible())
+        quick_sheet_.update(dt);
+    poll_lang_job();
 
     switch (screen_)
     {
@@ -727,7 +1366,7 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         // The update row's value is live: the check runs on a worker thread,
         // so its text is refreshed from the manager. Find the row by tag.
         for (int i = 0; i < static_cast<int>(settings_.items().size()); ++i)
-            if (settings_.item(i).tag == 5)
+            if (settings_.item(i).tag == 7)
             {
                 settings_.item(i).value = updater_.status_text();
                 break;
@@ -749,14 +1388,22 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                 feedback.play(hui::audio::Cue::toggle);
                 break;
             case 2:
+                show_languages();
+                feedback.play(hui::audio::Cue::open);
+                break;
+            case 3:
+                show_reciters();
+                feedback.play(hui::audio::Cue::open);
+                break;
+            case 4:
                 cycle_arabic_size();
                 feedback.play(hui::audio::Cue::slider);
                 break;
-            case 3:
+            case 5:
                 cycle_translation_size();
                 feedback.play(hui::audio::Cue::slider);
                 break;
-            case 5:
+            case 7:
                 // Check (or re-check) for a newer release; the row's value
                 // follows the worker through every phase.
                 updater_.start();
@@ -775,8 +1422,86 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         settings_.update(dt);
         break;
     }
+    case Screen::kReciters:
+    {
+        const hui::ui::Event event = reciters_.handle(input, feedback);
+        if (event == hui::ui::Event::activated)
+        {
+            const int index = tag_of(reciters_.item(reciters_.focus()));
+            const std::string before = reciter_id_;
+            select_reciter(static_cast<std::size_t>(index >= 0 ? index : 0));
+            const bool changed = reciter_id_ != before;
+            feedback.play(changed ? hui::audio::Cue::open : hui::audio::Cue::toggle);
+            // A pick that landed goes straight back to the Mushaf when the
+            // quick menu sent us here; from Settings the list stays so the
+            // "Selected" mark is visible.
+            if (changed && picker_return_ == Screen::kReading)
+                screen_ = Screen::kReading;
+        }
+        else if (event == hui::ui::Event::cancelled)
+            leave_picker(feedback);
+        reciters_.update(dt);
+        // The recitation keeps playing behind the picker — and keeps
+        // advancing across verses, which only RecitationPlayer::update
+        // fires.
+        if (recitation_ != nullptr)
+            recitation_->update(dt);
+        break;
+    }
+    case Screen::kLanguages:
+    {
+        const hui::ui::Event event = languages_.handle(input, feedback);
+        if (event == hui::ui::Event::activated)
+        {
+            const int tag = tag_of(languages_.item(languages_.focus()));
+            if (tag < 0)
+            {
+                // The list-failed row: try the registry again.
+                lang_registry_failed_ = false;
+                start_lang_fetch();
+                feedback.play(hui::audio::Cue::open);
+            }
+            else
+            {
+                const std::string before = translation_lang_;
+                select_language(static_cast<std::size_t>(tag));
+                feedback.play(hui::audio::Cue::open);
+                // A language that applies at once (the bundled English, or
+                // a pack already on disk) hands the reader straight back to
+                // the Mushaf; a running download stays on the list so its
+                // progress row keeps moving.
+                if (translation_lang_ != before && picker_return_ == Screen::kReading)
+                    screen_ = Screen::kReading;
+            }
+        }
+        else if (event == hui::ui::Event::cancelled)
+            leave_picker(feedback);
+        languages_.update(dt);
+        if (recitation_ != nullptr)
+            recitation_->update(dt);
+        break;
+    }
     case Screen::kReading:
     {
+        // The quick menu (Options) floats over the Mushaf and takes every
+        // input while it is open; the recitation keeps playing behind it —
+        // its threads never stop for the sheet.
+        if (quick_sheet_.is_open())
+        {
+            if (input.is_pressed(Action::menu))
+                close_quick_menu(feedback);
+            else if (quick_sheet_.handle(input, feedback) == hui::ui::Event::none)
+                apply_quick_row(quick_list_.handle(input, feedback), feedback);
+            quick_list_.update(dt);
+            if (recitation_ != nullptr)
+                recitation_->update(dt);
+            break;
+        }
+        if (input.is_pressed(Action::menu))
+        {
+            open_quick_menu(feedback);
+            break;
+        }
         // The touchpad click opens the search (the old R3 binding is gone).
         if (input.is_pressed(Action::touch))
         {
@@ -828,11 +1553,6 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         const ReadingResult result = reading_.handle(input, dt);
         if (result.bookmark_changed)
             reading_.set_bookmarked(result.bookmark_on);
-        if (result.theme_toggle)
-        {
-            toggle_theme();
-            feedback.play(hui::audio::Cue::toggle);
-        }
         if (result.position_changed)
         {
             // The view flags a save at most every ten verses: persisting on
@@ -944,7 +1664,7 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
 
     // Options on any list screen opens the settings; on the reading screen
-    // the reading view itself handled it as a theme switch.
+    // the case above opened the quick-settings sheet instead.
     if (screen_ != Screen::kReading && screen_ != Screen::kSettings && screen_ != Screen::kSearch &&
         input.is_pressed(Action::menu))
     {
@@ -1000,6 +1720,24 @@ void App::draw(hui::ui::Canvas &canvas, float time)
         settings_.draw(canvas);
         break;
     }
+    case Screen::kReciters:
+    {
+        hui::ui::text(list, fonts_->semibold, "Reciter", kSafeMargin, 160.0f, 44.0f, palette_.text);
+        hui::ui::text(list, fonts_->regular, "Cross selects  ·  Circle goes back", kSafeMargin,
+                      200.0f, 21.0f, palette_.text_muted);
+        reciters_.draw(canvas);
+        break;
+    }
+    case Screen::kLanguages:
+    {
+        hui::ui::text(list, fonts_->semibold, "Translation language", kSafeMargin, 160.0f, 44.0f,
+                      palette_.text);
+        hui::ui::text(list, fonts_->regular,
+                      "Packs download when selected  ·  Cross selects  ·  Circle goes back",
+                      kSafeMargin, 200.0f, 21.0f, palette_.text_muted);
+        languages_.draw(canvas);
+        break;
+    }
     case Screen::kReading:
         reading_.draw(canvas);
         if (recitation_ != nullptr && recitation_->state() != RecitationPlayer::State::kIdle)
@@ -1051,7 +1789,10 @@ void App::draw(hui::ui::Canvas &canvas, float time)
     }
     }
 
-    // The restart prompt floats over whatever screen is up, drawn last.
+    // The quick menu floats over the Mushaf; the restart prompt stays on
+    // top of everything.
+    if (quick_sheet_.visible())
+        quick_sheet_.draw(canvas);
     if (restart_dialog_.visible())
         restart_dialog_.draw(canvas);
 }

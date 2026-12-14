@@ -88,6 +88,30 @@ class QuranDb
     // The ayahs that fall on one Mushaf page, in order.
     std::span<const AyahInfo> page_ayahs(int page) const;
 
+    // ---- language packs ----
+
+    // A pack replaces the bundled English translation in memory. The file
+    // is Tanzil text: "sura|aya|translation" lines (the same shape the
+    // build pipeline reads). Verses the pack does not cover keep their
+    // bundled English. Returns false only when the file cannot be read or
+    // covers no verse at all; a partial pack loads and reports coverage.
+    // The database on disk is never written to — the swap lives and dies
+    // with the process.
+    bool load_translation_pack(const std::string &path, const std::string &lang_id,
+                               std::string *error);
+    // Puts the bundled English back.
+    void clear_translation_pack();
+    // The lang_id of the loaded pack; "" when the bundled English shows.
+    const std::string &active_lang() const
+    {
+        return active_lang_;
+    }
+    // Verses the loaded pack covers (0 when none).
+    int pack_coverage() const
+    {
+        return pack_coverage_;
+    }
+
   private:
     // The ayahs of one page, as a half-open range into ayahs_.
     struct PageRange
@@ -101,6 +125,11 @@ class QuranDb
     std::vector<AyahInfo> ayahs_; // ordered by global index
     std::vector<JuzStart> juz_starts_;
     std::vector<PageRange> pages_;
+    // The translation column exactly as quran.db ships it, kept so a loaded
+    // language pack can be undone verse by verse.
+    std::vector<std::string> bundled_translation_;
+    std::string active_lang_;
+    int pack_coverage_ = 0;
 };
 
 } // namespace alquran

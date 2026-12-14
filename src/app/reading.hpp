@@ -35,7 +35,6 @@ struct ReadingSettings
 struct ReadingResult
 {
     bool back = false;             // Circle: leave the reading screen
-    bool theme_toggle = false;     // Options: dark <-> light
     bool bookmark_changed = false; // Square touched the current verse
     bool bookmark_on = false;      // ... and its new state
     bool position_changed = false; // the current verse moved; audio follows

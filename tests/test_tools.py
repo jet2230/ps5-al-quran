@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 class ToolTests(unittest.TestCase):
     def run_init(self, param, **values):
         environment = os.environ.copy()
+        # A developer's local .env (the Makefile -include's and exports it)
+        # carries this project's own identity; the tests must see only the
+        # values they pass, never the ambient configuration.
+        for key in ("TITLE_ID", "APP_NAME", "APP_CATEGORY", "CONTENT_SUFFIX"):
+            environment.pop(key, None)
         environment.update(values)
         return subprocess.run(
             ["bash", str(ROOT / "tools/init-project.sh"), str(param)],
