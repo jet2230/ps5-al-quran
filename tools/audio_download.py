@@ -55,14 +55,14 @@ def verse_counts(db_path):
 
 
 def load_manifest(path):
-    """verse -> recorded size, for resume skipping."""
+    """verse -> (bytes, sha256), for resume skipping."""
     sizes = {}
     if not os.path.exists(path):
         return sizes
     with open(path, newline="") as handle:
         for row in csv.DictReader(handle):
             try:
-                sizes[row["verse"]] = int(row["bytes"])
+                sizes[row["verse"]] = (int(row["bytes"]), row["sha256"])
             except (KeyError, ValueError):
                 continue
     return sizes
@@ -94,21 +94,28 @@ def download_reciter(reciter_id, folder, counts, root, workers, log):
     dest_dir = os.path.join(root, folder)
     os.makedirs(dest_dir, exist_ok=True)
     manifest_path = os.path.join(dest_dir, "manifest.csv")
-    known = load_manifest(manifest_path)
+    rows = load_manifest(manifest_path)
 
     todo = []
     for sura, ayah_count in counts:
         for aya in range(1, ayah_count + 1):
             verse = f"{sura:03d}{aya:03d}"
             path = os.path.join(dest_dir, f"{verse}.mp3")
-            if os.path.exists(path) and known.get(verse) == os.path.getsize(path):
+            if os.path.exists(path):
+                size = os.path.getsize(path)
+                if verse in rows and rows[verse][0] == size:
+                    continue
+                # An interrupted run left the file without a manifest row;
+                # .part + rename makes presence mean complete, so adopt it
+                # (hash once, local IO) instead of re-downloading.
+                with open(path, "rb") as handle:
+                    rows[verse] = (size, hashlib.sha256(handle.read()).hexdigest())
                 continue
             todo.append((verse, path))
 
     log(f"[{reciter_id}] {len(todo)} of {sum(c for _, c in counts)} verses to fetch")
 
     lock = threading.Lock()
-    rows = []
     done = 0
     errors = []
 
@@ -122,22 +129,23 @@ def download_reciter(reciter_id, folder, counts, root, workers, log):
         futures = {pool.submit(work, item): item for item in todo}
         for future in as_completed(futures):
             try:
-                row = future.result()
+                verse, size, digest = future.result()
             except Exception as exc:  # keep going; report at the end
                 errors.append((futures[future][0], repr(exc)))
                 continue
             with lock:
-                rows.append(row)
+                rows[verse] = (size, digest)
                 done += 1
                 if done % 250 == 0:
                     log(f"[{reciter_id}] {done}/{len(todo)} fetched")
 
-    # Rewrite the manifest whole so resume state is exact and ordered output
-    # from as_completed does not matter.
+    # Rewrite the manifest whole so resume state is exact and the unordered
+    # output from as_completed does not matter.
     with open(manifest_path, "w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(MANIFEST_FIELDS)
-        for verse, size, digest in sorted(rows):
+        for verse in sorted(rows):
+            size, digest = rows[verse]
             writer.writerow((verse, size, digest))
 
     missing = [verse for verse, _ in todo
