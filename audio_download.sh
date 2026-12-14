@@ -20,3 +20,16 @@ LOG="${LOG:-/home/obo/playground/ps5_dev/quran-pipeline.log}"
 cd "$REPO"
 systemd-inhibit --what=sleep --who=quran-audio-pipeline --why=reciter-alignment \
     bash tools/audio_pipeline.sh 2>&1 | tee -a "$LOG"
+status=${PIPESTATUS[0]}
+
+# The whole point of the inhibitor was to stay awake for the run; once the
+# run is over, put the machine to sleep instead of idling awake for hours.
+# Only on a clean finish — a crashed or interrupted run should leave the
+# machine alone so the next attempt can start straight away.
+if [ "$status" -eq 0 ]; then
+    echo "pipeline finished; suspending the machine ..."
+    systemctl suspend || loginctl suspend ||
+        echo "suspend failed: no session agent answered; machine left awake"
+else
+    echo "pipeline exited with status $status; machine left awake"
+fi
