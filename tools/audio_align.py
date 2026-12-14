@@ -49,9 +49,10 @@ def similarity(a, b):
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
-def align(ours, theirs):
-    """Needleman-Wunsch over the two word lists; returns per-our-word timing
-    or None, plus the confident-match score."""
+def align(ours, theirs, times):
+    """Needleman-Wunsch over the two word lists. `theirs` holds normalised
+    whisper words and `times` their (start, end) seconds; returns a per-our-word
+    (start, end) or None, plus the confident-match score."""
     n, m = len(ours), len(theirs)
     cost = [[0.0] * (m + 1) for _ in range(n + 1)]
     for i in range(1, n + 1):
@@ -72,7 +73,7 @@ def align(ours, theirs):
         sub = cost[i - 1][j - 1] + (1.0 - sim)
         if abs(cost[i][j] - sub) < 1e-9:
             if sim >= 0.5:
-                timings[i - 1] = theirs[j - 1]
+                timings[i - 1] = times[j - 1]
                 matched += 1
             i -= 1
             j -= 1
@@ -86,17 +87,16 @@ def align(ours, theirs):
 
 
 def fill_gaps(timings, count):
-    last_end = None
     for i in range(count):
         if timings[i] is None:
             prev = next((timings[k] for k in range(i - 1, -1, -1) if timings[k]), None)
             nxt = next((timings[k] for k in range(i + 1, count) if timings[k]), None)
             if prev and nxt:
-                timings[i] = {"start": prev["end"], "end": min(prev["end"] + 0.2, nxt["start"])}
+                timings[i] = (prev[1], min(prev[1] + 0.2, nxt[0]))
             elif prev:
-                timings[i] = {"start": prev["end"], "end": prev["end"] + 0.2}
+                timings[i] = (prev[1], prev[1] + 0.2)
             elif nxt:
-                timings[i] = {"start": max(nxt["start"] - 0.2, 0.0), "end": nxt["start"]}
+                timings[i] = (max(nxt[0] - 0.2, 0.0), nxt[0])
     return timings
 
 
@@ -147,15 +147,16 @@ def main():
         whisper_words = [(w.word, w.start, w.end)
                          for seg in segments for w in (seg.words or [])]
         ours = our_words(text)
-        theirs = [(normalize(w), s, e) for w, s, e in whisper_words]
-        timings, score = align([normalize(w) for w in ours], theirs)
+        theirs = [normalize(w) for w, s, e in whisper_words]
+        times = [(s, e) for w, s, e in whisper_words]
+        timings, score = align([normalize(w) for w in ours], theirs, times)
         timings = fill_gaps(timings, len(ours))
         if score < args.min_score:
             low += 1
         done[verse] = {
             "dur": round(info.duration, 3),
             "score": round(score, 3),
-            "words": [{"i": i, "s": round(t["start"], 3), "e": round(t["end"], 3)}
+            "words": [{"i": i, "s": round(t[0], 3), "e": round(t[1], 3)}
                       for i, t in enumerate(timings) if t],
         }
         if count % 25 == 0 or count == len(verses):
