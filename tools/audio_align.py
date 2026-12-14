@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# Al-Quran - The Noble Quran PS5.
+# Derived from ps5-native-app-boilerplate - Copyright (C) 2026 BlackBearReloaded
+# Copyright (C) 2026 Al-Quran contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Per-verse forced-alignment worker: word timings for the highlight feature.
 
 Reads the local everyayah dataset (tools/audio_download.py) and the Uthmani

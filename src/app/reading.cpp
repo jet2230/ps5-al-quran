@@ -189,6 +189,44 @@ std::string to_text(int value)
     return std::to_string(value);
 }
 
+// The words of one wrapped line. The wrap only breaks at spaces, so a line's
+// words are whole and splitting on the space is exact; the verse-global word
+// index the highlight needs is the running sum of these counts across the
+// verse's lines.
+std::vector<std::string> split_line_words(const std::string &line)
+{
+    std::vector<std::string> words;
+    std::size_t start = 0;
+    while (start <= line.size())
+    {
+        const std::size_t space = line.find(' ', start);
+        const std::size_t end = space == std::string::npos ? line.size() : space;
+        if (end > start)
+            words.push_back(line.substr(start, end - start));
+        if (space == std::string::npos)
+            break;
+        start = space + 1;
+    }
+    return words;
+}
+
+std::size_t word_count(const std::string &line)
+{
+    std::size_t count = 0;
+    bool in_word = false;
+    for (const char c : line)
+    {
+        if (c == ' ')
+            in_word = false;
+        else if (!in_word)
+        {
+            in_word = true;
+            ++count;
+        }
+    }
+    return count;
+}
+
 } // namespace
 
 void ReadingView::set_settings(const ReadingSettings &settings)
@@ -772,10 +810,60 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
     // Arabic and the English share one centred axis instead of hugging
     // opposite edges of the column.
     const float centre_x = layout_.column_left + column_width * 0.5f;
+    // Word-level highlight: while this verse's audio plays, the word under
+    // the playhead draws in the accent colour. The lines are wrapped at word
+    // boundaries, so each line's words are a contiguous slice of the verse and
+    // a running counter recovers the verse-global word index. Without a
+    // playing verse the line draws as one run, exactly as before.
+    const bool highlight_on = highlight_.surah != 0 && block.ayah != nullptr &&
+                              block.ayah->sura == highlight_.surah &&
+                              block.ayah->aya == highlight_.ayah;
+    const SyncVerse *verse_timing =
+        highlight_on && highlight_.pack != nullptr
+            ? highlight_.pack->find(verse_key(highlight_.surah, highlight_.ayah))
+            : nullptr;
+    const int current_word = highlight_on
+                                 ? recited_word(verse_timing, block.ayah->arabic,
+                                                highlight_.position_s, highlight_.cached_bytes)
+                                 : -1;
+    int verse_word = 0;
     for (const std::string &line : block.arabic_lines)
     {
-        hui::ui::text(list, fonts_->regular, line, centre_x, baseline, settings_.arabic_size,
-                      palette_.arabic, hui::gfx::Align::center);
+        if (current_word < 0)
+        {
+            hui::ui::text(list, fonts_->regular, line, centre_x, baseline, settings_.arabic_size,
+                          palette_.arabic, hui::gfx::Align::center);
+            verse_word += word_count(line);
+            baseline += arabic_lh;
+            continue;
+        }
+        const std::vector<std::string> words = split_line_words(line);
+        if (words.empty())
+        {
+            verse_word += word_count(line);
+            baseline += arabic_lh;
+            continue;
+        }
+        // Right-to-left: the first word sits at the line's right edge and the
+        // pen walks left, which is what Align::center would have done for the
+        // whole line. Widths come from the same font and size the draw uses,
+        // so the highlighted word lands exactly where the run had it.
+        const hui::gfx::Font *font = fonts_->regular.font;
+        const float space_width = font->measure(" ", settings_.arabic_size);
+        float total = 0.0f;
+        for (const std::string &word : words)
+            total += font->measure(word, settings_.arabic_size) + space_width;
+        total -= space_width;
+        float pen = centre_x + total * 0.5f;
+        for (const std::string &word : words)
+        {
+            const float width = font->measure(word, settings_.arabic_size);
+            hui::ui::text(list, fonts_->regular, word, pen, baseline, settings_.arabic_size,
+                          verse_word == current_word ? palette_.accent : palette_.arabic,
+                          hui::gfx::Align::left);
+            pen -= width + space_width;
+            ++verse_word;
+        }
         baseline += arabic_lh;
     }
 

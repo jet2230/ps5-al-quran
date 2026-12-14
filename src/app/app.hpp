@@ -9,6 +9,7 @@
 #include "app/palette.hpp"
 #include "app/reading.hpp"
 #include "app/recitation.hpp"
+#include "app/sync_pack.hpp"
 #include "app/updater.hpp"
 #include "app/uthmani_text.hpp"
 #include "audio/cues.hpp"
@@ -141,6 +142,9 @@ class App
     // Recitation policy: where the queue goes when a verse ends, and the
     // prefetch hint that keeps auto-advance off the network.
     void advance_recitation(int surah, int ayah);
+    // Loads the reciter's word-timing pack from the bundle; a missing or
+    // malformed file leaves sync_pack_ null and the reader on its estimate.
+    void load_sync_pack(const std::string &reciter_id);
     void prefetch_after(int surah, int ayah);
 
     // ---- reciters & translation languages ----
@@ -176,6 +180,7 @@ class App
     ReadingView reading_;
     std::unique_ptr<UthmaniText> uthmani_;
     std::unique_ptr<RecitationPlayer> recitation_;
+    std::unique_ptr<SyncPack> sync_pack_;
     // The reciter's id and the selected translation's id, both persisted;
     // the language's display label is persisted too so the Settings row can
     // show it before the registry has ever been fetched.

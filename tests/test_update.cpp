@@ -7,6 +7,7 @@
 
 #include "app/languages.hpp"
 #include "app/release_info.hpp"
+#include "app/sync_pack.hpp"
 #include "app/update_info.hpp"
 #include "app/zip_extract.hpp"
 
@@ -537,6 +538,79 @@ TEST_F(ZipTest, RefusesCorruptArchives)
         EXPECT_FALSE(zip_extract(path, root_ + "/staging", &error));
         EXPECT_NE(error.find("CRC"), std::string::npos) << error;
     }
+}
+
+// ---- recitation sync packs ----
+
+using alquran::estimate_word_spans;
+using alquran::recited_word;
+using alquran::SyncPack;
+using alquran::SyncVerse;
+using alquran::SyncWord;
+using alquran::verse_key;
+
+TEST(SyncPackTest, ParsesFlatLinesAndHeader)
+{
+    SyncPack pack;
+    const std::string text = "# reciter=yasser rev=3 verses=2\n"
+                             "001001 1.000 3299 55424 efc922e2 0 480 480 960 960 2140 2140 2900\n"
+                             "001002 0.500 6191 100352 864a2965 0 500\n";
+    std::string error;
+    ASSERT_TRUE(pack.load(text, &error)) << error;
+    EXPECT_EQ(pack.reciter, "yasser");
+    EXPECT_EQ(pack.revision, 3);
+    const SyncVerse *first = pack.find("001001");
+    ASSERT_NE(first, nullptr);
+    EXPECT_FLOAT_EQ(first->score, 1.0f);
+    EXPECT_EQ(first->dur_ms, 3299);
+    EXPECT_EQ(first->bytes, 55424);
+    ASSERT_EQ(first->words.size(), 4u);
+    EXPECT_EQ(first->words[1].end_ms, 960);
+    const SyncVerse *weak = pack.find("001002");
+    ASSERT_NE(weak, nullptr);
+    EXPECT_EQ(weak->words.size(), 1u);
+    EXPECT_EQ(pack.find("114023"), nullptr);
+    EXPECT_EQ(verse_key(1, 23), "001023");
+}
+
+TEST(SyncPackTest, MalformedLineIsRejected)
+{
+    SyncPack pack;
+    std::string error;
+    EXPECT_FALSE(pack.load("# reciter=x rev=1\n001001 oops\n", &error));
+    EXPECT_NE(error.find("malformed"), std::string::npos) << error;
+    EXPECT_FALSE(pack.load("", &error));
+}
+
+TEST(SyncPackTest, EstimateWeightsWordsAndStaysInsideVerse)
+{
+    std::vector<SyncWord> spans;
+    estimate_word_spans("aab c", 2.0f, &spans); // 3 + 1 code points
+    ASSERT_EQ(spans.size(), 2u);
+    EXPECT_EQ(spans[0].start_ms, 0);
+    EXPECT_EQ(spans[0].end_ms, 1500);
+    EXPECT_EQ(spans[1].start_ms, 1500);
+    EXPECT_EQ(spans[1].end_ms, 2000);
+}
+
+TEST(SyncPackTest, RecitedWordPrefersMeasuredSpansAndRespectsTheDriftGuard)
+{
+    SyncVerse verse;
+    verse.score = 1.0f;
+    verse.dur_ms = 2000;
+    verse.bytes = 100;
+    verse.words = {SyncWord{0, 500}, SyncWord{500, 2000}};
+    EXPECT_EQ(recited_word(&verse, "aa b", 0.2f, 100), 0);
+    EXPECT_EQ(recited_word(&verse, "aa b", 1.0f, 100), 1);
+    EXPECT_EQ(recited_word(&verse, "aa b", 2.5f, 100), -1); // trailing silence
+    // A different file on the console: the measured spans are not the aligned
+    // audio's, so the estimate takes over (3-of-4 code points -> word 0 at 1 s).
+    EXPECT_EQ(recited_word(&verse, "aa b", 1.0f, 999), 0);
+    // A low score falls back the same way.
+    verse.score = 0.4f;
+    EXPECT_EQ(recited_word(&verse, "aa b", 1.0f, 100), 0);
+    // No verse at all: nothing highlights.
+    EXPECT_EQ(recited_word(nullptr, "aa b", 0.2f, -1), -1);
 }
 
 } // namespace

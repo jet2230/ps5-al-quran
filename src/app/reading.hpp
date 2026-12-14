@@ -6,6 +6,7 @@
 #pragma once
 
 #include "app/palette.hpp"
+#include "app/sync_pack.hpp"
 #include "core/input.hpp"
 #include "quran/db.hpp"
 #include "quran/user_store.hpp"
@@ -14,6 +15,7 @@
 #include "ui/fonts.hpp"
 
 #include <string>
+#include <cstdint>
 #include <vector>
 
 namespace alquran
@@ -29,6 +31,20 @@ struct ReadingSettings
     float arabic_size = 54.0f;
     float translation_size = 26.0f;
     bool reduced_motion = false;
+};
+
+// What the reader needs to light the recited word: the verse whose audio
+// plays (surah 0 = nothing), the player's clock in seconds, the size of the
+// cached file on the console (the pack's drift guard; -1 when unknown) and
+// the reciter's sync pack, null when the reciter has none — the reader then
+// falls back to its character-weighted estimate.
+struct HighlightState
+{
+    int surah = 0;
+    int ayah = 0;
+    float position_s = 0.0f;
+    std::int64_t cached_bytes = -1;
+    const SyncPack *pack = nullptr;
 };
 
 // What the reading screen asks of its owner after handle().
@@ -105,6 +121,11 @@ class ReadingView
     {
         bookmarked_ = value;
     }
+    // The recitation highlight's inputs; the owner pushes them every frame.
+    void set_highlight(const HighlightState &state)
+    {
+        highlight_ = state;
+    }
 
     ReadingResult handle(const hui::InputFrame &input, float dt);
     void update(float dt);
@@ -147,6 +168,7 @@ class ReadingView
     int sura_ = 1;
     int aya_ = 1;
     bool bookmarked_ = false;
+    HighlightState highlight_;
     std::vector<AyahBlock> blocks_;
     float total_height_ = 0.0f;
     float bismillah_height_ = 0.0f;

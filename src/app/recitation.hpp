@@ -181,6 +181,13 @@ class RecitationPlayer
         std::lock_guard<std::mutex> lock(mutex_);
         return target_.ayah;
     }
+    // Seconds of the current verse's audio the mixer has consumed: the
+    // word highlight's clock. Frames written minus buffered minus discarded
+    // is exactly what played, and it survives a pause's ring clear.
+    float position() const;
+    // The cached file's size in bytes, or -1 when the verse is not cached:
+    // the sync pack's drift guard compares it to the aligned audio's size.
+    std::int64_t cached_bytes(int surah, int ayah) const;
     bool cached(int surah, int ayah) const;
 
     // Consumes end-of-verse notices on the frame thread.
@@ -222,6 +229,11 @@ class RecitationPlayer
     Target prefetch_failed_{};
     std::chrono::steady_clock::time_point prefetch_failed_at_{};
     std::atomic<State> state_{State::kIdle};
+    // Playback clock accounting (see position()): frames this session wrote
+    // into the ring, and frames drained unplayed — a pause clears the buffer
+    // and those frames were decoded but never heard.
+    std::atomic<std::uint64_t> frames_written_{0};
+    std::atomic<std::uint64_t> frames_discarded_{0};
     Repeat repeat_ = Repeat::kNone;
     bool stop_ = false;
     bool eof_pending_ = false;

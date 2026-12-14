@@ -184,6 +184,7 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     {
         recitation_->attach(*mixer);
     }
+    load_sync_pack(reciter->id);
 
     style_list(home_, 92.0f, 30.0f);
     style_list(surahs_, 84.0f, 27.0f);
@@ -1168,6 +1169,31 @@ void App::rebuild_languages()
 // stops the old stream itself), while a stopped or paused player stays
 // stopped (owner request 2026-12-14: "if the audio was playing then start
 // the audio for the new reciter, otherwise leave it not playing").
+void App::load_sync_pack(const std::string &reciter_id)
+{
+    // The pack ships in the bundle under assets/sync/, keyed by the reciter's
+    // slug. A reciter without one simply keeps the reader on its estimate;
+    // nothing about the highlight depends on the pack being there.
+    const std::string path = std::string("/app0/assets/sync/") + reciter_id + ".txt";
+    std::string text;
+    if (!hui::save::read_file(path, &text, 8u * 1024u * 1024u))
+    {
+        sync_pack_.reset();
+        return;
+    }
+    auto pack = std::make_unique<SyncPack>();
+    std::string error;
+    if (!pack->load(text, &error))
+    {
+        hui::sys::log("[sync] pack %s rejected: %s", path.c_str(), error.c_str());
+        sync_pack_.reset();
+        return;
+    }
+    hui::sys::log("[sync] pack %s rev %d, %zu verses", pack->reciter.c_str(), pack->revision,
+                  pack->verses.size());
+    sync_pack_ = std::move(pack);
+}
+
 void App::select_reciter(std::size_t index)
 {
     const std::vector<Reciter> &list = reciters();
@@ -1186,6 +1212,7 @@ void App::select_reciter(std::size_t index)
         return;
     }
     reciter_id_ = rec.id;
+    load_sync_pack(rec.id);
     persist_settings();
     reading_.set_reciter_label(rec.label);
     rebuild_reciters();
@@ -2121,6 +2148,24 @@ void App::draw(hui::ui::Canvas &canvas, float time)
         break;
     }
     case Screen::kReading:
+    {
+        // The highlight's inputs: only while a verse's audio actually plays or
+        // is held, so scrolling a silent Mushaf never lights a word.
+        HighlightState highlight;
+        if (recitation_ != nullptr)
+        {
+            const RecitationPlayer::State rstate = recitation_->state();
+            if (rstate == RecitationPlayer::State::kPlaying ||
+                rstate == RecitationPlayer::State::kPaused)
+            {
+                highlight.surah = recitation_->surah();
+                highlight.ayah = recitation_->ayah();
+                highlight.position_s = recitation_->position();
+                highlight.cached_bytes = recitation_->cached_bytes(highlight.surah, highlight.ayah);
+                highlight.pack = sync_pack_.get();
+            }
+        }
+        reading_.set_highlight(highlight);
         reading_.draw(canvas);
         if (recitation_ != nullptr && recitation_->state() != RecitationPlayer::State::kIdle)
         {
@@ -2152,6 +2197,7 @@ void App::draw(hui::ui::Canvas &canvas, float time)
                           palette_.text_muted);
         }
         break;
+    }
     case Screen::kSearch:
     {
         hui::ui::text(list, fonts_->semibold, "Search", kSafeMargin, 150.0f, 44.0f, palette_.text);

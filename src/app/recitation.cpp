@@ -210,7 +210,10 @@ bool RecitationPlayer::set_reciter(const Reciter &reciter, std::string *error)
         reciter_folder_ = reciter.folder;
         reciter_mirror_ = reciter.mirror;
     }
+    frames_discarded_.fetch_add(ring_.available(), std::memory_order_relaxed);
     ring_.drain();
+    frames_written_.store(0, std::memory_order_relaxed);
+    frames_discarded_.store(0, std::memory_order_relaxed);
     hui::sys::log("[recitation] reciter -> %s (%s)", reciter.id, reciter.folder);
     return true;
 }
@@ -219,6 +222,27 @@ bool RecitationPlayer::cached(int surah, int ayah) const
 {
     long long size = 0;
     return file_size(cached_path(surah, ayah), &size) && size > 0;
+}
+
+std::int64_t RecitationPlayer::cached_bytes(int surah, int ayah) const
+{
+    long long size = 0;
+    return file_size(cached_path(surah, ayah), &size) && size > 0 ? static_cast<std::int64_t>(size)
+                                                                  : -1;
+}
+
+float RecitationPlayer::position() const
+{
+    // Played frames are what the mixer consumed: everything written this
+    // session minus what is still buffered minus what a pause clear threw
+    // away. Saturating, so a straggler write racing a drain cannot go below
+    // zero and hand the highlight a negative position.
+    const std::uint64_t written = frames_written_.load(std::memory_order_relaxed);
+    const std::uint64_t discarded = frames_discarded_.load(std::memory_order_relaxed);
+    const std::uint64_t buffered = ring_.available();
+    const std::uint64_t played =
+        written > discarded + buffered ? written - discarded - buffered : 0;
+    return static_cast<float>(played) / static_cast<float>(hui::audio::kSampleRate);
 }
 
 void RecitationPlayer::play(int surah, int ayah)
@@ -280,7 +304,12 @@ void RecitationPlayer::toggle(int surah, int ayah)
         }
     }
     if (clear_ring)
+    {
+        // A pause clears the buffer: the frames in it were decoded but never
+        // heard, so they count as discarded, not played.
+        frames_discarded_.fetch_add(ring_.available(), std::memory_order_relaxed);
         ring_.drain();
+    }
 }
 
 void RecitationPlayer::stop()
@@ -289,7 +318,10 @@ void RecitationPlayer::stop()
         std::lock_guard<std::mutex> lock(mutex_);
         stop_locked();
     }
+    frames_discarded_.fetch_add(ring_.available(), std::memory_order_relaxed);
     ring_.drain();
+    frames_written_.store(0, std::memory_order_relaxed);
+    frames_discarded_.store(0, std::memory_order_relaxed);
 }
 
 void RecitationPlayer::restart()
@@ -309,7 +341,10 @@ void RecitationPlayer::restart()
     // straggler from the old generation may slip in before it notices the
     // bump, but that is at most one packet (~26 ms) of the same verse.
     play(surah, ayah);
+    frames_discarded_.fetch_add(ring_.available(), std::memory_order_relaxed);
     ring_.drain();
+    frames_written_.store(0, std::memory_order_relaxed);
+    frames_discarded_.store(0, std::memory_order_relaxed);
     hui::sys::log("[recitation] restart %d:%d", surah, ayah);
 }
 
@@ -977,8 +1012,10 @@ void RecitationPlayer::decode_loop()
                     // and far exceeds what is left of this packet (one MP3
                     // frame is ~26 ms), which would read — and play — garbage
                     // past the end of `interleaved`.
-                    written += ring_.write(interleaved.data() + written * 2,
-                                           std::min(space, total - written));
+                    const std::size_t put = ring_.write(interleaved.data() + written * 2,
+                                                        std::min(space, total - written));
+                    written += put;
+                    frames_written_.fetch_add(put, std::memory_order_relaxed);
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
