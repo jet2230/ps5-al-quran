@@ -24,6 +24,7 @@
 #include "ui/components/dialog.hpp"
 #include "ui/components/keyboard.hpp"
 #include "ui/components/list.hpp"
+#include "ui/components/progress.hpp"
 #include "ui/components/search_field.hpp"
 #include "ui/components/sheet.hpp"
 #include "ui/feedback.hpp"
@@ -117,6 +118,19 @@ class App
                            const hui::ui::Hint *hints, int count, float hold_progress = -1.0f);
     int selected_reciter_index() const;
     int selected_lang_index() const;
+    // The language sections insert header rows, so a list row and a registry
+    // entry no longer share an index: every focus and value update thinks in
+    // registry indices and maps back through these.
+    int lang_row_for(int registry_index) const;
+    void focus_language_row(int registry_index);
+    // The drill-down (owner 2026-12-16: "where i click english then it would
+    // go into the english selection"): level 0 lists the languages, Cross on
+    // one opens its packs at level 1; these move focus across the levels.
+    void focus_active_language();
+    void focus_selection_or_language();
+    void refocus_language(int keep);
+    void enter_language_level(const std::string &lang);
+    void leave_language_level();
 
     // ---- list contents ----
     void rebuild_home();
@@ -170,6 +184,15 @@ class App
     void start_lang_download(const LangEntry &entry);
     void select_reciter(std::size_t index);
     void select_language(std::size_t index);
+    // Square on a language row with a pack on disk: the confirm dialog,
+    // then delete_language_pack removes the file. Bundled entries, rows
+    // with nothing on disk and the row mid-download refuse quietly.
+    void offer_language_pack_delete(std::size_t index, hui::ui::Feedback &feedback);
+    void delete_language_pack(std::size_t index, hui::ui::Feedback &feedback);
+    // Clears the active reciter's cached verse audio, verse by verse through
+    // the player's own path builder (the cache holds plain mp3 names, no
+    // index). Runs at launch when the "Downloaded audio" setting says so.
+    void purge_recitation_cache();
     void sync_cjk_face();
     std::string current_reciter_label() const;
     std::string lang_value_for(const LangEntry &entry) const;
@@ -190,8 +213,16 @@ class App
     // Downloaded packs live next to the user store: they survive app
     // updates, which swap /app0 out from under everything else.
     std::string translations_dir_;
+    // The registry's local cache (raw JSON), beside user.db: loaded at init
+    // so the picker opens instantly and offline, and rewritten by the fetch
+    // worker after every successful pull.
+    std::string lang_cache_path_;
     std::vector<LangEntry> lang_entries_;
     bool lang_registry_failed_ = false;
+    // Set once the registry has loaded this session. A later open of the
+    // picker then refreshes it in the background at most once, so newly
+    // published packs appear without the reader waiting on the network.
+    bool lang_session_refreshed_ = false;
     // The one language worker. Its state is published with release semantics
     // after the payloads (pending_registry_, lang_job_entry_, lang_job_error_)
     // are written; the frame thread reads them after an acquire load or a
@@ -209,6 +240,10 @@ class App
     // retry. Frame thread only.
     std::string lang_job_failed_for_;
     std::thread lang_worker_;
+    // The languages screen's download bar: fed from lang_job_got_ /
+    // lang_job_total_ while a pack is in flight (owner 2026-12-16: "show a
+    // download progress bar").
+    hui::ui::ProgressBar lang_progress_;
     // The in-app update checker: GitHub release -> verified zip -> staged
     // rename-swap onto /app0. The settings screen's "Software update" row
     // drives it; a crash mid-apply is resumed at init.
@@ -286,6 +321,31 @@ class App
     hui::ui::Dialog restart_dialog_;
     bool update_prompt_shown_ = false;
     std::string about_version_;
+    // The startup update offer: a modal shown once per launch when the
+    // background check finds a newer release. "Do not update" persists the
+    // suppression (update_prompt_suppressed) and skips future checks; the
+    // Software update row in Settings clears it again.
+    hui::ui::Dialog update_dialog_;
+    bool update_offer_shown_ = false;
+    bool update_suppressed_ = false;
+    // The language-pack delete confirm: Square on a language row with a
+    // pack on disk opens it; Delete removes the file (and the active
+    // translation falls back to the bundled English when its pack goes).
+    hui::ui::Dialog lang_delete_dialog_;
+    std::size_t lang_delete_index_ = 0;
+    // The language screen's quick filter: the touchpad click toggles it and
+    // the keyboard's letters narrow the list as they are typed (owner
+    // request 2026-12-16). The filter matches id, language and name.
+    bool lang_search_active_ = false;
+    std::string lang_filter_;
+    // The drill-down state: level 0 lists the languages, level 1 the packs
+    // of lang_browse_lang_ (owner 2026-12-16).
+    int lang_level_ = 0;
+    std::string lang_browse_lang_;
+    hui::ui::Keyboard lang_search_kb_;
+    // "Downloaded audio" setting: keep the recitation cache between sessions
+    // (the default), or clear it at launch so fragments never linger.
+    bool audio_keep_cache_ = true;
 };
 
 } // namespace alquran

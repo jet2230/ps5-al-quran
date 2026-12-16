@@ -36,6 +36,14 @@ constexpr float kTriangleHoldSeconds = 0.6f;
 // Circle held on the main screen: longer than the triangle hold, because a
 // slip of the thumb on the root screen should never end the app.
 constexpr float kBackHoldSeconds = 1.2f;
+// The language quick filter's list ends above the on-screen keyboard, at the
+// same line on the standalone screen and the quick sheet (the keyboard sits
+// at y626 on both).
+constexpr float kLangFilterListBottom = 606.0f;
+// Drill-down tags: the language rows (level 0) carry kLangRowTagBase minus
+// their language block — clear of the special rows (-1 list failed, -2 no
+// matches) and the pack rows (tag >= 0, level 1).
+constexpr int kLangRowTagBase = -10;
 
 std::string to_text(int value)
 {
@@ -64,6 +72,17 @@ std::string trim(const std::string &value)
     while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])))
         --end;
     return value.substr(begin, end - begin);
+}
+
+// Case-folded copy for the language quick filter. ASCII letters only: the
+// on-screen keyboard emits them, and folding just the A-Z range keeps the
+// filter byte-safe for any UTF-8 in the registry strings.
+std::string ascii_lower(std::string value)
+{
+    for (char &c : value)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    return value;
 }
 
 bool file_exists(const std::string &path)
@@ -95,6 +114,33 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     translations_dir_ = store_slash == std::string::npos
                             ? std::string("/download0/alquran/translations")
                             : store_path.substr(0, store_slash) + "/translations";
+    // The registry's cache sits beside it. Load it now so the picker opens
+    // instantly and offline; the registry bundled inside the app is the
+    // fallback for a first launch that has no cache yet.
+    lang_cache_path_ = store_slash == std::string::npos
+                           ? std::string("/download0/alquran/languages.json")
+                           : store_path.substr(0, store_slash) + "/languages.json";
+    {
+        std::string cached;
+        bool have = hui::save::read_file(lang_cache_path_, &cached) && !cached.empty();
+        if (!have)
+        {
+            cached.clear();
+            have = hui::save::read_file("/app0/assets/languages.json", &cached) && !cached.empty();
+        }
+        if (have)
+        {
+            std::vector<LangEntry> entries;
+            std::string parse_error;
+            if (parse_language_registry(cached, &entries, &parse_error) && !entries.empty())
+            {
+                lang_entries_ = std::move(entries);
+                hui::sys::log("[languages] registry cache loaded: %zu translations",
+                              lang_entries_.size());
+                std::fflush(stdout);
+            }
+        }
+    }
 
     reading_.set_db(&db_);
     reading_.set_fonts(fonts);
@@ -130,6 +176,12 @@ bool App::init(const std::string &db_path, const std::string &store_path,
 
     load_settings();
     apply_settings();
+
+    // The startup update check: one HTTPS GET on the manager's worker, off
+    // the render path. It stops at kUpdateAvailable; the frame thread turns
+    // that into the offer dialog. A suppressed prompt skips the check.
+    if (!update_suppressed_)
+        updater_.check();
 
     // The saved translation, when its pack is on disk: the swap happens in
     // memory before the first frame, so the Mushaf never shows a mix of two
@@ -184,6 +236,10 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     {
         recitation_->attach(*mixer);
     }
+    // "Downloaded audio: clear at launch" wipes the last session's fragments
+    // before the player streams anything new (owner request 2026-12-16).
+    if (recitation_ != nullptr && !audio_keep_cache_)
+        purge_recitation_cache();
     load_sync_pack(reciter->id);
 
     style_list(home_, 92.0f, 30.0f);
@@ -249,12 +305,21 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     lang_sheet_.content = [this](hui::ui::Canvas &canvas, const hui::gfx::Rect &area, float)
     {
         languages_.draw(canvas);
+        if (lang_search_active_)
+            return; // the keyboard is on screen; its Cancel closes the filter
         static const hui::ui::Hint kHints[] = {
             {hui::ui::Button::cross, "Select"},
+            {hui::ui::Button::square, "Delete"},
             {hui::ui::Button::circle, "Back"},
         };
-        draw_button_hints(canvas, area, kHints, 2);
+        draw_button_hints(canvas, area, kHints, 3);
     };
+
+    // The three modals — restart prompt, update offer, pack-delete confirm —
+    // get the same silent pad as every other surface: the kit rumbles on
+    // activation by default, and a confirm click should not buzz the pad.
+    for (hui::ui::Dialog *dialog : {&restart_dialog_, &update_dialog_, &lang_delete_dialog_})
+        dialog->style.sounds.rumble = 0.0f;
 
     // Search: the kit's standard form. The provider runs the Quran-wide
     // search and keeps its priority order (chapter, juz, page, verse, name,
@@ -278,6 +343,27 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     search_keyboard_.style.sounds.rumble = 0.0f;
     search_keyboard_.set_bounds({430.0f, 626.0f, 1060.0f, 414.0f});
     search_keyboard_.on_text = [this](std::string_view utf8) { search_field_.insert(utf8); };
+    // The language screen's filter keyboard: same standard bindings, but the
+    // letters it emits narrow the language list live (owner request
+    // 2026-12-16: touchpad opens the search, typing filters as it goes).
+    lang_search_kb_.style.bindings = hui::ui::KeyboardBindings::standard();
+    lang_search_kb_.style.max_length = 48;
+    lang_search_kb_.style.sounds.rumble = 0.0f;
+    lang_search_kb_.set_bounds({430.0f, 626.0f, 1060.0f, 414.0f});
+    lang_search_kb_.set_active(false);
+    lang_search_kb_.on_text = [this](std::string_view utf8)
+    {
+        lang_filter_ += utf8;
+        lang_search_kb_.set_length(static_cast<int>(lang_filter_.size()));
+        rebuild_languages();
+    };
+    lang_search_kb_.on_backspace = [this]()
+    {
+        if (!lang_filter_.empty())
+            lang_filter_.pop_back();
+        lang_search_kb_.set_length(static_cast<int>(lang_filter_.size()));
+        rebuild_languages();
+    };
     search_keyboard_.on_backspace = [this] { search_field_.backspace(); };
 
     rebuild_home();
@@ -312,6 +398,10 @@ void App::load_settings()
         else
             translation_lang_label_ = translation_lang_;
     }
+    // "Do not update" on the startup offer suppresses the popup (and the
+    // background check with it) until a manual check re-enables it.
+    update_suppressed_ = store_.get_setting("update_prompt_suppressed", "0") == "1";
+    audio_keep_cache_ = store_.get_setting("audio_keep_cache", "1") != "0";
 }
 
 void App::persist_settings()
@@ -324,6 +414,7 @@ void App::persist_settings()
     store_.set_setting("reciter", reciter_id_);
     store_.set_setting("translation_lang", translation_lang_);
     store_.set_setting("translation_lang_label", translation_lang_label_);
+    store_.set_setting("audio_keep_cache", audio_keep_cache_ ? "1" : "0");
 }
 
 void App::apply_settings()
@@ -341,7 +432,12 @@ void App::apply_settings()
     lang_sheet_.style.theme = theme_;
     search_field_.style.theme = theme_;
     search_keyboard_.style.theme = theme_;
+    lang_search_kb_.style.theme = theme_;
+    lang_progress_.style.theme = theme_;
+    lang_progress_.label = "Downloading";
     restart_dialog_.style.theme = theme_;
+    update_dialog_.style.theme = theme_;
+    lang_delete_dialog_.style.theme = theme_;
     quick_sheet_.style.theme = theme_;
 }
 
@@ -554,6 +650,10 @@ void App::show_reciters()
 // would dump the reader on a picker the next time they left the Mushaf).
 void App::leave_picker(hui::ui::Feedback &feedback)
 {
+    // The quick filter never outlives the screen.
+    lang_search_active_ = false;
+    lang_filter_.clear();
+    lang_search_kb_.set_active(false);
     if (picker_return_ == Screen::kReading)
         screen_ = Screen::kReading;
     else
@@ -567,19 +667,32 @@ void App::leave_picker(hui::ui::Feedback &feedback)
 
 void App::show_languages()
 {
+    // A fresh visit starts unfiltered at the language list, whatever the
+    // last visit did.
+    lang_search_active_ = false;
+    lang_filter_.clear();
+    lang_search_kb_.set_active(false);
+    lang_level_ = 0;
+    lang_browse_lang_.clear();
     picker_return_ = screen_;
     screen_ = Screen::kLanguages;
-    // The registry itself downloads on demand: first open pulls it, a
-    // failed pull is not retried until the reader asks (the retry row).
+    // The registry opens from the local cache (loaded at init), so the picker
+    // is instant and works offline. With no cache yet the first open pulls it
+    // (a failed pull waits for the reader's retry row). Once cached rows are
+    // showing, a background pull refreshes them at most once per session, so
+    // newly published packs appear without the reader ever waiting.
     if (lang_entries_.empty() && lang_job_ == LangJob::kNone && !lang_worker_.joinable() &&
         !lang_registry_failed_)
         start_lang_fetch();
+    else if (!lang_entries_.empty() && !lang_session_refreshed_ && lang_job_ == LangJob::kNone &&
+             !lang_worker_.joinable())
+        start_lang_fetch();
     rebuild_languages();
     // The screen route re-gives the list its full-screen bounds, and opens
-    // on the selected language rather than row zero.
+    // on the reader's own language.
     languages_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
     languages_.set_active(true);
-    languages_.set_focus(selected_lang_index());
+    focus_active_language();
     languages_.enter();
 }
 
@@ -691,10 +804,21 @@ void App::style_list(hui::ui::ListView &list, float row_height, float title_size
     // A silent pad: the kit rumbles on every focus move and press, and on a
     // TV sofa that reads as a fault rather than feedback.
     list.style.sounds.rumble = 0.0f;
+    // No entrance cascade. The kit staggers rows by their ABSOLUTE index at
+    // 0.03 s apiece, and enter() replays it on every open, so a long list
+    // reopened part-way down — the surah list opens at the reader's saved
+    // place — kept its visible rows hidden for one to three seconds before
+    // they faded in (owner 2026-12-16: "they should be loading instantly").
+    // A zero step swaps the cascade for one quick uniform fade-in.
+    list.style.entrance_step = 0.0f;
 }
 
 void App::rebuild_home()
 {
+    // No leading dot on the home rows: gfx::Color's default alpha is 1, so
+    // an aggregate-init `{}` swatch would paint an opaque black bullet on
+    // every row (owner 2026-12-16: "the black bullet points dont look nice").
+    constexpr hui::gfx::Color kNoSwatch{0.0f, 0.0f, 0.0f, 0.0f};
     std::vector<hui::ui::ListItem> items;
     const int sura = store_.last_sura();
     const int aya = store_.last_aya();
@@ -707,26 +831,20 @@ void App::rebuild_home()
             subtitle = info->name_en + " " + to_text(last->sura) + ":" + to_text(last->aya) +
                        "  ·  Page " + to_text(last->page);
     }
-    items.push_back({"Continue Reading", subtitle, "", "", {}, true, false, false, 0});
+    items.push_back({"Continue Reading", subtitle, "", "", kNoSwatch, true, false, false, 0});
     items.push_back(
-        {"Browse Surahs", "All 114 surahs of the Quran", "", "", {}, true, false, false, 1});
-    items.push_back(
-        {"Browse Juz", "The 30 juz, from Al-Fatiha to An-Nas", "", "", {}, true, false, false, 2});
+        {"Browse Surahs", "All 114 surahs of the Quran", "", "", kNoSwatch, true, false, false, 1});
+    items.push_back({"Browse Juz", "The 30 juz, from Al-Fatiha to An-Nas", "", "", kNoSwatch, true,
+                     false, false, 2});
     items.push_back({"Bookmarks",
-                     to_text(static_cast<int>(store_.bookmarks().size())) + " saved verses",
-                     "",
-                     "",
-                     {},
-                     true,
-                     false,
-                     false,
-                     3});
+                     to_text(static_cast<int>(store_.bookmarks().size())) + " saved verses", "", "",
+                     kNoSwatch, true, false, false, 3});
     items.push_back(
-        {"Settings", "Theme, text sizes, translation", "", "", {}, true, false, false, 4});
+        {"Settings", "Theme, text sizes, translation", "", "", kNoSwatch, true, false, false, 4});
     // Quit exits the app — it opens nothing, so unlike every row above it
     // carries no chevron (the kit's chevron means "this opens something";
     // the original Settings Quit row was deliberately chevron-free too).
-    items.push_back({"Quit", "Exit Noble Quran", "", "", {}, false, false, false, 5});
+    items.push_back({"Quit", "Exit Noble Quran", "", "", kNoSwatch, false, false, false, 5});
     home_.set_items(items);
 }
 
@@ -835,6 +953,8 @@ void App::rebuild_settings()
                         about_version_, 6));
     items.push_back(row("Software update", "New versions from the project's GitHub releases",
                         updater_.status_text(), 7));
+    items.push_back(row("Downloaded audio", "Keep verse audio on the console for instant replay",
+                        audio_keep_cache_ ? "Keep" : "Clear at launch", 8));
     settings_.set_items(items);
 }
 
@@ -1016,6 +1136,141 @@ int App::selected_lang_index() const
     return 0;
 }
 
+// The list row that shows a registry entry. The language sections insert
+// header rows, so item indices and registry indices diverge; headers carry
+// no entry and are skipped by the focus.
+int App::lang_row_for(int registry_index) const
+{
+    const std::vector<hui::ui::ListItem> &items = languages_.items();
+    for (int i = 0; i < static_cast<int>(items.size()); ++i)
+        if (!items[i].header && items[i].tag == registry_index)
+            return i;
+    return -1;
+}
+
+void App::focus_language_row(int registry_index)
+{
+    int row = lang_row_for(registry_index);
+    if (row < 0)
+    {
+        // Not on screen (a filter hides it): land on the first selectable
+        // row rather than leaving the focus on a stale index.
+        const std::vector<hui::ui::ListItem> &items = languages_.items();
+        for (int i = 0; i < static_cast<int>(items.size()); ++i)
+            if (!items[i].header)
+            {
+                row = i;
+                break;
+            }
+    }
+    if (row >= 0)
+        languages_.set_focus(row);
+}
+
+// Level 0 opens on the reader's own language, so the picker lands where the
+// selection lives rather than on the first language alphabetically.
+void App::focus_active_language()
+{
+    std::string active;
+    for (const LangEntry &entry : lang_entries_)
+        if (entry.id == translation_lang_)
+        {
+            active = entry.lang;
+            break;
+        }
+    if (!active.empty())
+    {
+        int block = -1;
+        std::string prev;
+        for (const LangEntry &entry : lang_entries_)
+        {
+            if (entry.lang != prev)
+            {
+                ++block;
+                prev = entry.lang;
+            }
+            if (entry.lang == active)
+            {
+                focus_language_row(kLangRowTagBase - block);
+                return;
+            }
+        }
+    }
+    focus_language_row(selected_lang_index());
+}
+
+// Where focus lands when there is no kept tag: the reader's language at
+// level 0, the selected pack's row at level 1.
+void App::focus_selection_or_language()
+{
+    if (lang_level_ == 0)
+        focus_active_language();
+    else
+        focus_language_row(selected_lang_index());
+}
+
+// Re-focus after the quick filter closes: the kept tag is a language row
+// (level 0) or a pack row (level 1); the special rows (-1 failed, -2 no
+// matches) are not worth keeping.
+void App::refocus_language(int keep)
+{
+    if (keep <= kLangRowTagBase || keep >= 0)
+    {
+        focus_language_row(keep);
+        return;
+    }
+    focus_selection_or_language();
+}
+
+// Cross on a language row: open that language's packs. The drill-down starts
+// unfiltered — a language name in the filter would match nothing inside the
+// language.
+void App::enter_language_level(const std::string &lang)
+{
+    lang_level_ = 1;
+    lang_browse_lang_ = lang;
+    lang_search_active_ = false;
+    lang_filter_.clear();
+    lang_search_kb_.set_active(false);
+    rebuild_languages();
+    // Land on the reader's pack when it lives in this language, else row zero.
+    int row = lang_row_for(selected_lang_index());
+    if (row < 0)
+    {
+        const std::vector<hui::ui::ListItem> &items = languages_.items();
+        for (int i = 0; i < static_cast<int>(items.size()); ++i)
+            if (!items[i].header)
+            {
+                row = i;
+                break;
+            }
+    }
+    if (row >= 0)
+        languages_.set_focus(row);
+}
+
+// Circle at the pack level: step back out to the language list, focused on
+// the language the reader came from.
+void App::leave_language_level()
+{
+    const std::string origin = lang_browse_lang_;
+    lang_level_ = 0;
+    lang_browse_lang_.clear();
+    rebuild_languages();
+    int row = -1;
+    const std::vector<hui::ui::ListItem> &items = languages_.items();
+    for (int i = 0; i < static_cast<int>(items.size()); ++i)
+        if (!items[i].header && items[i].tag <= kLangRowTagBase && items[i].title == origin)
+        {
+            row = i;
+            break;
+        }
+    if (row < 0)
+        focus_active_language();
+    else
+        languages_.set_focus(row);
+}
+
 // The picker sheets: the quick menu's Reciter/Language rows (or R3 on the
 // Mushaf) open the list in the same right-edge drawer, focused on the
 // current choice; Circle closes the sheet back to the Quran. The recitation
@@ -1040,15 +1295,26 @@ void App::close_reciter_sheet(hui::ui::Feedback &feedback)
 
 void App::open_lang_sheet(hui::ui::Feedback &feedback)
 {
-    // The registry rule from the screen route: the first open pulls it, a
-    // failed pull is not retried until the reader asks (the retry row).
+    // The sheet route never carries the screen's quick filter, and always
+    // opens at the language list, never inside a drill-down.
+    lang_search_active_ = false;
+    lang_filter_.clear();
+    lang_search_kb_.set_active(false);
+    lang_level_ = 0;
+    lang_browse_lang_.clear();
+    // The registry rule from the screen route: cached rows open instantly,
+    // the first open with no cache pulls it, and a background pull refreshes
+    // the cache at most once per session (see show_languages).
     if (lang_entries_.empty() && lang_job_ == LangJob::kNone && !lang_worker_.joinable() &&
         !lang_registry_failed_)
+        start_lang_fetch();
+    else if (!lang_entries_.empty() && !lang_session_refreshed_ && lang_job_ == LangJob::kNone &&
+             !lang_worker_.joinable())
         start_lang_fetch();
     rebuild_languages();
     languages_.set_bounds(lang_sheet_.content_rect());
     languages_.set_active(true);
-    languages_.set_focus(selected_lang_index());
+    focus_active_language();
     languages_.enter();
     lang_sheet_.open(feedback);
 }
@@ -1057,6 +1323,13 @@ void App::close_lang_sheet(hui::ui::Feedback &feedback)
 {
     lang_sheet_.close(feedback);
     languages_.set_active(false);
+    // A closed sheet never carries the quick filter or a drill-down level:
+    // the next open — sheet or screen — starts at the language list.
+    lang_search_active_ = false;
+    lang_filter_.clear();
+    lang_search_kb_.set_active(false);
+    lang_level_ = 0;
+    lang_browse_lang_.clear();
 }
 
 // ---- reciters & translation languages ----
@@ -1150,15 +1423,101 @@ void App::rebuild_languages()
         languages_.set_items(items);
         return;
     }
-    for (std::size_t i = 0; i < lang_entries_.size(); ++i)
+    // The quick filter (touchpad on this screen): every letter typed narrows
+    // the list. At the pack level a row's tag stays its registry index, so
+    // select and delete keep working on filtered rows.
+    //
+    // Drill-down (owner 2026-12-16: "where i click english then it would go
+    // into the english selection"): level 0 lists the languages themselves —
+    // one row per language — and Cross opens that language's packs at level
+    // 1. The registry keeps its entries grouped by language, so the blocks
+    // are contiguous; language rows carry tags below every special row.
+    const std::string needle = ascii_lower(lang_filter_);
+    int shown = 0;
+    if (lang_level_ == 0)
     {
-        const LangEntry &entry = lang_entries_[i];
-        hui::ui::ListItem item;
-        item.title = entry.name;
-        item.subtitle = entry.lang;
-        item.value = lang_value_for(entry);
-        item.tag = static_cast<int>(i);
-        items.push_back(std::move(item));
+        // One row per language: the name, how many packs it carries — or
+        // "Selected" on the reader's own, "Downloading" while one of its
+        // packs is being fetched.
+        std::string active_lang;
+        for (const LangEntry &entry : lang_entries_)
+            if (entry.id == translation_lang_)
+            {
+                active_lang = entry.lang;
+                break;
+            }
+        std::string downloading_lang;
+        if (lang_job_ == LangJob::kDownloading && !lang_job_entry_.empty())
+            for (const LangEntry &entry : lang_entries_)
+                if (entry.id == lang_job_entry_)
+                {
+                    downloading_lang = entry.lang;
+                    break;
+                }
+        std::vector<std::string> blocks;
+        std::vector<int> counts;
+        for (const LangEntry &entry : lang_entries_)
+        {
+            bool seen = false;
+            for (std::size_t k = 0; k < blocks.size(); ++k)
+                if (blocks[k] == entry.lang)
+                {
+                    ++counts[k];
+                    seen = true;
+                    break;
+                }
+            if (!seen)
+            {
+                blocks.push_back(entry.lang);
+                counts.push_back(1);
+            }
+        }
+        for (int b = 0; b < static_cast<int>(blocks.size()); ++b)
+        {
+            const std::string &lang = blocks[b];
+            if (!needle.empty() && ascii_lower(lang).find(needle) == std::string::npos)
+                continue;
+            hui::ui::ListItem item;
+            item.title = lang;
+            if (lang == downloading_lang)
+                item.value = "Downloading";
+            else if (lang == active_lang)
+                item.value = "Selected";
+            else
+                item.value =
+                    std::to_string(counts[b]) + (counts[b] == 1 ? " translation" : " translations");
+            item.tag = kLangRowTagBase - b;
+            items.push_back(std::move(item));
+            ++shown;
+        }
+    }
+    else
+    {
+        // Level 1: the packs of the language the reader drilled into. The
+        // language is already known, so the rows carry no subtitle.
+        for (std::size_t i = 0; i < lang_entries_.size(); ++i)
+        {
+            const LangEntry &entry = lang_entries_[i];
+            if (entry.lang != lang_browse_lang_)
+                continue;
+            if (!needle.empty() &&
+                ascii_lower(entry.id + " " + entry.name).find(needle) == std::string::npos)
+                continue;
+            hui::ui::ListItem item;
+            item.title = entry.name;
+            item.value = lang_value_for(entry);
+            item.tag = static_cast<int>(i);
+            items.push_back(std::move(item));
+            ++shown;
+        }
+    }
+    if (!needle.empty() && shown == 0)
+    {
+        hui::ui::ListItem none;
+        none.title = "No matches";
+        none.subtitle = "Try different letters";
+        none.tag = -2;
+        items.push_back(std::move(none));
     }
     languages_.set_items(items);
 }
@@ -1297,6 +1656,102 @@ void App::select_language(std::size_t index)
     start_lang_download(entry);
 }
 
+// Square on a language row: offer to delete its downloaded pack. The
+// confirm dialog is modal (the frame loop handles it); bundled entries,
+// rows with no file on disk and the row mid-download all refuse quietly.
+void App::offer_language_pack_delete(std::size_t index, hui::ui::Feedback &feedback)
+{
+    if (index >= lang_entries_.size())
+        return;
+    const LangEntry &entry = lang_entries_[index];
+    if (entry.bundled || !file_exists(translation_pack_path(entry.file)))
+        return;
+    if (lang_job_ == LangJob::kDownloading && lang_job_entry_ == entry.id)
+        return; // the transfer in flight owns its file
+    lang_delete_index_ = index;
+    hui::ui::DialogContent content;
+    content.icon = hui::ui::StatusKind::warning;
+    content.title = "Delete the pack?";
+    content.body =
+        entry.name + " will be removed from this console. It can be downloaded again any time.";
+    content.buttons = {{"Cancel", hui::ui::ButtonKind::secondary, false},
+                       {"Delete", hui::ui::ButtonKind::primary, true}};
+    content.default_button = 0;
+    lang_delete_dialog_.open(content, feedback);
+}
+
+void App::delete_language_pack(std::size_t index, hui::ui::Feedback &feedback)
+{
+    if (index >= lang_entries_.size())
+        return;
+    const LangEntry &entry = lang_entries_[index];
+    if (entry.bundled)
+        return;
+    const std::string path = translation_pack_path(entry.file);
+    if (!file_exists(path))
+        return;
+    if (std::remove(path.c_str()) != 0)
+    {
+        hui::sys::log("[languages] delete of %s failed", entry.file.c_str());
+        std::fflush(stdout);
+        feedback.play(hui::audio::Cue::error);
+        return;
+    }
+    hui::sys::log("[languages] deleted pack %s (%s)", entry.file.c_str(), entry.id.c_str());
+    std::fflush(stdout);
+    if (lang_job_failed_for_ == entry.id)
+        lang_job_failed_for_.clear();
+    if (translation_lang_ == entry.id)
+    {
+        // The deleted pack was the active translation: the strings fall
+        // back to the bundled English exactly like a failed load would.
+        db_.clear_translation_pack();
+        translation_lang_ = "en.sahih";
+        translation_lang_label_ = "English · Saheeh International";
+        for (const LangEntry &bundled : lang_entries_)
+        {
+            if (bundled.bundled)
+            {
+                translation_lang_ = bundled.id;
+                translation_lang_label_ = bundled.lang + " · " + bundled.name;
+                break;
+            }
+        }
+        persist_settings();
+        sync_cjk_face();
+        rebuild_settings();
+        rebuild_quick();
+    }
+    rebuild_languages();
+    // Focus lands on the selection, never on the row that was just deleted:
+    // a stray Cross there re-selected the empty row and started downloading
+    // the pack the player had just removed (observed 2026-12-16).
+    focus_selection_or_language();
+    feedback.play(hui::audio::Cue::select);
+}
+
+// "Downloaded audio: clear at launch" — removes the active reciter's cached
+// verse files. The cache holds one subfolder per reciter with plain mp3
+// names and no index, so the walk goes verse by verse through the player's
+// own path builder; a missing file costs one stat and nothing else.
+void App::purge_recitation_cache()
+{
+    if (recitation_ == nullptr)
+        return;
+    std::size_t removed = 0;
+    for (const SurahInfo &surah : db_.surahs())
+    {
+        for (int aya = 1; aya <= surah.ayah_count; ++aya)
+        {
+            const std::string path = recitation_->cached_path(surah.index, aya);
+            if (file_exists(path) && std::remove(path.c_str()) == 0)
+                ++removed;
+        }
+    }
+    hui::sys::log("[alquran] cleared %zu cached verse audio files", removed);
+    std::fflush(stdout);
+}
+
 // The registry fetch: one worker, one URL (dev override first), parsed on
 // the worker so a malformed registry never touches the frame thread.
 void App::start_lang_fetch()
@@ -1327,6 +1782,11 @@ void App::start_lang_fetch()
                 std::vector<LangEntry> entries;
                 if (parse_language_registry(body, &entries, &error))
                 {
+                    // Cache the raw registry beside the store so the next
+                    // launch's picker opens instantly and offline.
+                    const std::string write_error = hui::save::write_atomic(lang_cache_path_, body);
+                    if (!write_error.empty())
+                        hui::sys::log("[languages] cache write failed: %s", write_error.c_str());
                     pending_registry_ = std::move(entries);
                     lang_job_ = LangJob::kRegistryReady;
                     return;
@@ -1358,6 +1818,7 @@ void App::start_lang_download(const LangEntry &entry)
     lang_job_got_ = 0;
     lang_job_total_ = entry.size;
     lang_job_beat_us_ = 0;
+    lang_progress_.set_value(0.0f, true); // a fresh bar for the new download
     lang_job_ = LangJob::kDownloading;
     const std::string dest = translation_pack_path(entry.file);
     const std::string tmp = dest + ".part";
@@ -1435,7 +1896,11 @@ void App::poll_lang_job()
             {
                 if (lang_entries_[i].id == lang_job_entry_)
                 {
-                    languages_.item(static_cast<int>(i)).value = lang_value_for(lang_entries_[i]);
+                    // The row is found by tag: the section headers shift
+                    // item indices away from registry indices.
+                    const int row = lang_row_for(static_cast<int>(i));
+                    if (row >= 0)
+                        languages_.item(row).value = lang_value_for(lang_entries_[i]);
                     break;
                 }
             }
@@ -1449,6 +1914,7 @@ void App::poll_lang_job()
         lang_entries_ = std::move(pending_registry_);
         pending_registry_.clear();
         lang_registry_failed_ = false;
+        lang_session_refreshed_ = true;
         lang_job_ = LangJob::kNone;
         hui::sys::log("[languages] registry loaded: %zu translations", lang_entries_.size());
         std::fflush(stdout);
@@ -1560,6 +2026,59 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
     restart_dialog_.update(dt);
 
+    // The startup offer: the check worker stopped at kUpdateAvailable, so a
+    // newer release is waiting. Shown once per launch, never when the
+    // prompt is suppressed.
+    if (!update_offer_shown_ && !update_suppressed_ &&
+        updater_.state() == UpdateManager::State::kUpdateAvailable)
+    {
+        update_offer_shown_ = true;
+        hui::ui::DialogContent content;
+        content.icon = hui::ui::StatusKind::info;
+        content.title = "Update available";
+        content.body = "Version " + updater_.available_tag() + " is newer than the installed " +
+                       about_version_ + ".";
+        content.buttons = {{"Update now", hui::ui::ButtonKind::primary, false},
+                           {"Later", hui::ui::ButtonKind::secondary, false},
+                           {"Do not update", hui::ui::ButtonKind::secondary, true}};
+        content.default_button = 0;
+        update_dialog_.open(content, feedback);
+    }
+    // Modal like the restart prompt: while it is open the screen behind
+    // waits. "Update now" runs the full flow, whose kApplied prompt follows.
+    if (update_dialog_.is_open())
+    {
+        const hui::ui::Event event = update_dialog_.handle(input, feedback);
+        update_dialog_.update(dt);
+        if (event == hui::ui::Event::activated)
+        {
+            const int choice = update_dialog_.choice();
+            if (choice == 0)
+                updater_.start();
+            else if (choice == 2)
+            {
+                update_suppressed_ = true;
+                store_.set_setting("update_prompt_suppressed", "1");
+                hui::sys::log("[update] startup offer suppressed by the user");
+            }
+            // Later (1) and the back-dismiss close for this launch only.
+        }
+        return;
+    }
+    update_dialog_.update(dt);
+
+    // The language-pack delete confirm, opened by Square on the language
+    // list. Modal the same way: the list behind waits for the answer.
+    if (lang_delete_dialog_.is_open())
+    {
+        const hui::ui::Event event = lang_delete_dialog_.handle(input, feedback);
+        lang_delete_dialog_.update(dt);
+        if (event == hui::ui::Event::activated && lang_delete_dialog_.choice() == 1)
+            delete_language_pack(lang_delete_index_, feedback);
+        return;
+    }
+    lang_delete_dialog_.update(dt);
+
     // The quick sheet keeps animating while a screen change carries it out
     // from under it (the Reciter and Language rows jump straight to their
     // pickers), and the language worker's outcomes land here: a pack load
@@ -1572,6 +2091,16 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     if (lang_sheet_.visible())
         lang_sheet_.update(dt);
     poll_lang_job();
+    // The languages screen's download bar follows the worker's byte counters;
+    // update() eases the fill toward the target every frame.
+    if (lang_job_ == LangJob::kDownloading)
+    {
+        const long long total = lang_job_total_.load(std::memory_order_relaxed);
+        const long long got = lang_job_got_.load(std::memory_order_relaxed);
+        lang_progress_.set_value(total > 0 ? static_cast<float>(got) / static_cast<float>(total)
+                                           : 0.0f);
+    }
+    lang_progress_.update(dt);
 
     switch (screen_)
     {
@@ -1729,9 +2258,25 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                 break;
             case 7:
                 // Check (or re-check) for a newer release; the row's value
-                // follows the worker through every phase.
+                // follows the worker through every phase. A manual check
+                // re-enables the startup offer: "Do not update" silences
+                // the popup, not the wish to update again later.
+                if (update_suppressed_)
+                {
+                    update_suppressed_ = false;
+                    store_.set_setting("update_prompt_suppressed", "0");
+                }
                 updater_.start();
                 feedback.play(hui::audio::Cue::open);
+                break;
+            case 8:
+                // "Downloaded audio": keep the recitation cache between
+                // sessions (the default), or clear it at launch so the
+                // fragments never linger on the console.
+                audio_keep_cache_ = !audio_keep_cache_;
+                persist_settings();
+                rebuild_settings();
+                feedback.play(hui::audio::Cue::toggle);
                 break;
             default:
                 feedback.play(hui::audio::Cue::error);
@@ -1774,11 +2319,88 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
     case Screen::kLanguages:
     {
-        const hui::ui::Event event = languages_.handle(input, feedback);
+        // The touchpad click toggles the quick filter: the keyboard takes
+        // the letters and the list refilters on every keystroke.
+        if (input.is_pressed(Action::touch))
+        {
+            // Remember the focused entry so turning the filter off lands
+            // back on it, not on whatever row shares its old index.
+            const int keep = lang_search_active_ ? tag_of(languages_.item(languages_.focus())) : -1;
+            lang_search_active_ = !lang_search_active_;
+            lang_filter_.clear();
+            lang_search_kb_.set_active(lang_search_active_);
+            if (lang_search_active_)
+                lang_search_kb_.enter();
+            languages_.set_bounds(lang_search_active_
+                                      ? hui::gfx::Rect{kSafeMargin, 300.0f, 820.0f, 306.0f}
+                                      : hui::gfx::Rect{kSafeMargin, 260.0f, 820.0f, 700.0f});
+            rebuild_languages();
+            if (!lang_search_active_)
+                refocus_language(keep);
+            feedback.play(hui::audio::Cue::open);
+            languages_.update(dt);
+            lang_search_kb_.update(dt);
+            if (recitation_ != nullptr)
+                recitation_->update(dt);
+            break;
+        }
+        hui::ui::Event event = hui::ui::Event::none;
+        if (lang_search_active_)
+        {
+            // The keyboard eats the letters (and Circle, and Square as
+            // backspace); everything else — Cross above all — falls through
+            // to the list, so a filtered row still selects.
+            event = lang_search_kb_.handle(input, feedback);
+            if (event == hui::ui::Event::cancelled)
+            {
+                // Circle closes the filter first, the screen second. The
+                // focused entry survives the rebuild: remember its registry
+                // index and re-focus it in the restored full list, so the
+                // selection stays on what was searched instead of snapping
+                // back to whatever row shared the old (filtered) index.
+                const int keep = tag_of(languages_.item(languages_.focus()));
+                lang_search_active_ = false;
+                lang_filter_.clear();
+                lang_search_kb_.set_active(false);
+                languages_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
+                rebuild_languages();
+                refocus_language(keep);
+                languages_.update(dt);
+                lang_search_kb_.update(dt);
+                if (recitation_ != nullptr)
+                    recitation_->update(dt);
+                break;
+            }
+            if (event == hui::ui::Event::none)
+                event = languages_.handle(input, feedback);
+        }
+        else
+            event = languages_.handle(input, feedback);
         if (event == hui::ui::Event::activated)
         {
             const int tag = tag_of(languages_.item(languages_.focus()));
-            if (tag < 0)
+            if (tag == -2)
+            {
+                // The "no matches" row: drop the filter, show everything,
+                // and land on the selection (there is no searched row to
+                // keep).
+                lang_search_active_ = false;
+                lang_filter_.clear();
+                lang_search_kb_.set_active(false);
+                languages_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
+                rebuild_languages();
+                focus_selection_or_language();
+            }
+            else if (tag <= kLangRowTagBase)
+            {
+                // A language row: Cross opens that language's packs (owner
+                // 2026-12-16: "where i click english then it would go into
+                // the english selection").
+                enter_language_level(languages_.item(languages_.focus()).title);
+                languages_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
+                feedback.play(hui::audio::Cue::open);
+            }
+            else if (tag < 0)
             {
                 // The list-failed row: try the registry again.
                 lang_registry_failed_ = false;
@@ -1799,8 +2421,29 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             }
         }
         else if (event == hui::ui::Event::cancelled)
-            leave_picker(feedback);
+        {
+            // Circle at the pack level steps back out to the language list;
+            // at the language list it leaves the picker, as before.
+            if (lang_level_ == 1)
+            {
+                leave_language_level();
+                feedback.play(hui::audio::Cue::open);
+            }
+            else
+                leave_picker(feedback);
+        }
+        else if (!lang_search_active_ && input.is_pressed(Action::west))
+        {
+            // Square offers to delete the focused row's downloaded pack;
+            // the confirm dialog (modal, handled in the frame loop) guards
+            // the actual removal. Bundled and mid-download rows refuse.
+            // While the filter is open, Square is the keyboard's backspace.
+            const int tag = tag_of(languages_.item(languages_.focus()));
+            if (tag >= 0)
+                offer_language_pack_delete(static_cast<std::size_t>(tag), feedback);
+        }
         languages_.update(dt);
+        lang_search_kb_.update(dt);
         if (recitation_ != nullptr)
             recitation_->update(dt);
         break;
@@ -1839,10 +2482,94 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             const bool reciter = reciter_sheet_.is_open();
             hui::ui::Sheet &sheet = reciter ? reciter_sheet_ : lang_sheet_;
             hui::ui::ListView &list = reciter ? reciters_ : languages_;
-            const hui::ui::Event sheet_event = sheet.handle(input, feedback);
+            // The language sheet carries the standalone screen's quick
+            // filter (owner 2026-12-16): the touchpad click toggles the
+            // on-screen keyboard, the letters narrow the list live, and
+            // Circle closes the filter first and the sheet second.
+            if (!reciter && input.is_pressed(Action::touch))
+            {
+                const int keep = lang_search_active_ ? tag_of(list.item(list.focus())) : -1;
+                lang_search_active_ = !lang_search_active_;
+                lang_filter_.clear();
+                lang_search_kb_.set_active(lang_search_active_);
+                if (lang_search_active_)
+                    lang_search_kb_.enter();
+                // The keyboard sits at the screen's foot: while it is up the
+                // sheet's list narrows to the rows above it, the way the
+                // standalone screen's filtered list does.
+                const hui::gfx::Rect full = sheet.content_rect();
+                list.set_bounds(lang_search_active_ ? hui::gfx::Rect{full.x, full.y, full.w,
+                                                                     kLangFilterListBottom - full.y}
+                                                    : full);
+                rebuild_languages();
+                if (!lang_search_active_)
+                    refocus_language(keep);
+                feedback.play(hui::audio::Cue::open);
+                list.update(dt);
+                if (recitation_ != nullptr)
+                    recitation_->update(dt);
+                reading_.update(dt);
+                break;
+            }
             hui::ui::Event event = hui::ui::Event::none;
-            if (sheet_event == hui::ui::Event::none)
-                event = list.handle(input, feedback);
+            hui::ui::Event sheet_event = hui::ui::Event::none;
+            if (!reciter && lang_search_active_)
+            {
+                // The keyboard eats the letters (and Circle as the
+                // close-filter cancel); everything else — Cross above all —
+                // falls through to the sheet and the list, so a filtered row
+                // still selects.
+                event = lang_search_kb_.handle(input, feedback);
+                if (event == hui::ui::Event::cancelled)
+                {
+                    // Circle closed the FILTER: restore the full list and
+                    // re-focus the entry the reader had, by its registry
+                    // index, exactly as the standalone screen does.
+                    const int keep = tag_of(list.item(list.focus()));
+                    lang_search_active_ = false;
+                    lang_filter_.clear();
+                    lang_search_kb_.set_active(false);
+                    list.set_bounds(sheet.content_rect());
+                    rebuild_languages();
+                    refocus_language(keep);
+                    feedback.play(hui::audio::Cue::open);
+                    list.update(dt);
+                    if (recitation_ != nullptr)
+                        recitation_->update(dt);
+                    reading_.update(dt);
+                    break;
+                }
+            }
+            // Circle at the pack level steps back out to the language list —
+            // the sheet stays open; its own cancel would close it.
+            if (!reciter && lang_level_ == 1 && !lang_search_active_ &&
+                event == hui::ui::Event::none && input.is_pressed(Action::back))
+            {
+                leave_language_level();
+                list.set_bounds(sheet.content_rect());
+                feedback.play(hui::audio::Cue::open);
+                list.update(dt);
+                if (recitation_ != nullptr)
+                    recitation_->update(dt);
+                reading_.update(dt);
+                break;
+            }
+            if (event == hui::ui::Event::none)
+            {
+                sheet_event = sheet.handle(input, feedback);
+                if (sheet_event == hui::ui::Event::none)
+                    event = list.handle(input, feedback);
+            }
+            // Square on the language sheet offers to delete the focused
+            // pack, the same route the standalone screen takes; the confirm
+            // dialog (modal in the frame loop) guards the removal.
+            if (!reciter && !lang_search_active_ && event == hui::ui::Event::none &&
+                input.is_pressed(Action::west))
+            {
+                const int tag = tag_of(list.item(list.focus()));
+                if (tag >= 0)
+                    offer_language_pack_delete(static_cast<std::size_t>(tag), feedback);
+            }
             // The sheet closed itself on back (or the list refused one):
             // the list stops owning the focus.
             if ((sheet_event == hui::ui::Event::cancelled || event == hui::ui::Event::cancelled) &&
@@ -1865,7 +2592,27 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                 else
                 {
                     const int tag = tag_of(list.item(list.focus()));
-                    if (tag < 0)
+                    if (tag == -2)
+                    {
+                        // The "no matches" row: drop the filter and show
+                        // everything again — there is no searched row to
+                        // keep.
+                        lang_search_active_ = false;
+                        lang_filter_.clear();
+                        lang_search_kb_.set_active(false);
+                        list.set_bounds(sheet.content_rect());
+                        rebuild_languages();
+                        focus_selection_or_language();
+                        feedback.play(hui::audio::Cue::open);
+                    }
+                    else if (tag <= kLangRowTagBase)
+                    {
+                        // A language row: Cross opens that language's packs.
+                        enter_language_level(list.item(list.focus()).title);
+                        list.set_bounds(sheet.content_rect());
+                        feedback.play(hui::audio::Cue::open);
+                    }
+                    else if (tag < 0)
                     {
                         // The list-failed row: try the registry again.
                         lang_registry_failed_ = false;
@@ -2108,10 +2855,19 @@ void App::draw(hui::ui::Canvas &canvas, float time)
                             : screen_ == Screen::kJuz  ? "Juz"
                                                        : "Bookmarks";
         hui::ui::text(list, fonts_->semibold, title, kSafeMargin, 160.0f, 44.0f, palette_.text);
-        hui::ui::text(list, fonts_->regular,
-                      screen_ == Screen::kBookmarks ? "Verses saved with Square while reading"
-                                                    : "Cross opens  ·  Circle goes back",
-                      kSafeMargin, 200.0f, 21.0f, palette_.text_muted);
+        if (screen_ == Screen::kBookmarks)
+            // Bookmarks explains where verses come from, not this screen's
+            // buttons — it stays prose; the other two get glyph legends.
+            hui::ui::text(list, fonts_->regular, "Verses saved with Square while reading",
+                          kSafeMargin, 200.0f, 21.0f, palette_.text_muted);
+        else
+        {
+            static const hui::ui::Hint kHints[] = {
+                {hui::ui::Button::cross, "Open"},
+                {hui::ui::Button::circle, "Back"},
+            };
+            draw_button_hints(canvas, {0.0f, 175.0f, 1920.0f, 64.0f}, kHints, 2);
+        }
         if (screen_ == Screen::kSurahs)
             surahs_.draw(canvas);
         else if (screen_ == Screen::kJuz)
@@ -2124,27 +2880,65 @@ void App::draw(hui::ui::Canvas &canvas, float time)
     {
         hui::ui::text(list, fonts_->semibold, "Settings", kSafeMargin, 160.0f, 44.0f,
                       palette_.text);
-        hui::ui::text(list, fonts_->regular, "Cross changes  ·  Circle goes back", kSafeMargin,
-                      200.0f, 21.0f, palette_.text_muted);
+        static const hui::ui::Hint kHints[] = {
+            {hui::ui::Button::cross, "Change"},
+            {hui::ui::Button::circle, "Back"},
+        };
+        draw_button_hints(canvas, {0.0f, 175.0f, 1920.0f, 64.0f}, kHints, 2);
         settings_.draw(canvas);
         break;
     }
     case Screen::kReciters:
     {
         hui::ui::text(list, fonts_->semibold, "Reciter", kSafeMargin, 160.0f, 44.0f, palette_.text);
-        hui::ui::text(list, fonts_->regular, "Cross selects  ·  Circle goes back", kSafeMargin,
-                      200.0f, 21.0f, palette_.text_muted);
+        static const hui::ui::Hint kHints[] = {
+            {hui::ui::Button::cross, "Select"},
+            {hui::ui::Button::circle, "Back"},
+        };
+        draw_button_hints(canvas, {0.0f, 175.0f, 1920.0f, 64.0f}, kHints, 2);
         reciters_.draw(canvas);
         break;
     }
     case Screen::kLanguages:
     {
-        hui::ui::text(list, fonts_->semibold, "Translation language", kSafeMargin, 160.0f, 44.0f,
+        // At the pack level the title names the language being browsed.
+        const std::string title = lang_level_ == 1 && !lang_browse_lang_.empty()
+                                      ? lang_browse_lang_ + " translations"
+                                      : "Translation language";
+        hui::ui::text(list, fonts_->semibold, title.c_str(), kSafeMargin, 160.0f, 44.0f,
                       palette_.text);
-        hui::ui::text(list, fonts_->regular,
-                      "Packs download when selected  ·  Cross selects  ·  Circle goes back",
-                      kSafeMargin, 200.0f, 21.0f, palette_.text_muted);
+        if (lang_search_active_)
+        {
+            // The filter prompt: the letters typed so far, or a hint before
+            // the first keystroke.
+            hui::ui::text(list, fonts_->regular,
+                          lang_filter_.empty() ? "Type to filter…" : lang_filter_, kSafeMargin,
+                          244.0f, 26.0f,
+                          lang_filter_.empty() ? palette_.text_muted : palette_.text);
+        }
+        else if (lang_job_ == LangJob::kDownloading)
+        {
+            // The download bar takes the legend band while a pack is in
+            // flight (owner 2026-12-16: "show a download progress bar"); the
+            // hints return when it lands.
+            lang_progress_.set_bounds({kSafeMargin, 180.0f, 820.0f, 52.0f});
+            lang_progress_.draw(canvas);
+        }
+        else
+        {
+            // The button legend as glyphs, not prose (owner 2026-12-16:
+            // "they need to have images of the buttons").
+            static const hui::ui::Hint kHints[] = {
+                {hui::ui::Button::cross, "Select"},
+                {hui::ui::Button::square, "Delete"},
+                {hui::ui::Button::circle, "Back"},
+                {hui::ui::Button::touchpad, "Search"},
+            };
+            draw_button_hints(canvas, {0.0f, 175.0f, 1920.0f, 64.0f}, kHints, 4);
+        }
         languages_.draw(canvas);
+        if (lang_search_active_)
+            lang_search_kb_.draw(canvas);
         break;
     }
     case Screen::kReading:
@@ -2225,9 +3019,19 @@ void App::draw(hui::ui::Canvas &canvas, float time)
     if (reciter_sheet_.visible())
         reciter_sheet_.draw(canvas);
     if (lang_sheet_.visible())
+    {
         lang_sheet_.draw(canvas);
+        // The quick filter's keyboard floats over the open sheet, the way
+        // it floats over the standalone screen.
+        if (lang_search_active_)
+            lang_search_kb_.draw(canvas);
+    }
     if (restart_dialog_.visible())
         restart_dialog_.draw(canvas);
+    if (update_dialog_.visible())
+        update_dialog_.draw(canvas);
+    if (lang_delete_dialog_.visible())
+        lang_delete_dialog_.draw(canvas);
 }
 
 hui::gfx::BackdropSpec App::backdrop(float time) const

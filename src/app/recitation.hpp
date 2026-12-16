@@ -199,6 +199,9 @@ class RecitationPlayer
     // the sync pack's drift guard compares it to the aligned audio's size.
     std::int64_t cached_bytes(int surah, int ayah) const;
     bool cached(int surah, int ayah) const;
+    // The cache file a verse occupies. Public so the app can clear the cache
+    // verse by verse when the "Downloaded audio" setting says clear-at-launch.
+    std::string cached_path(int surah, int ayah) const;
 
     // Consumes end-of-verse notices on the frame thread.
     void update(float dt);
@@ -215,7 +218,6 @@ class RecitationPlayer
     void decode_loop();
     // stop()'s body, for callers that already hold mutex_ (toggle).
     void stop_locked();
-    std::string cached_path(int surah, int ayah) const;
 
     std::string cache_dir_;
     // The base cache_dir_ was derived from, and the streaming source: the

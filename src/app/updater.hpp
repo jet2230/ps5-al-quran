@@ -25,15 +25,16 @@ class UpdateManager
   public:
     enum class State : std::uint8_t
     {
-        kIdle,        // never checked this session
-        kChecking,    // fetching the release
-        kUpToDate,    // the installed version is the latest
-        kDownloading, // the zip is streaming in (progress_percent)
-        kVerifying,   // sha256 check
-        kUnpacking,   // extracting into the staging folder
-        kApplying,    // rename-swapping onto the app folder
-        kApplied,     // done; the restart runs it
-        kError,       // last_error() says why; start() retries
+        kIdle,            // never checked this session
+        kChecking,        // fetching the release
+        kUpToDate,        // the installed version is the latest
+        kUpdateAvailable, // check() found a newer release; nothing downloaded
+        kDownloading,     // the zip is streaming in (progress_percent)
+        kVerifying,       // sha256 check
+        kUnpacking,       // extracting into the staging folder
+        kApplying,        // rename-swapping onto the app folder
+        kApplied,         // done; the restart runs it
+        kError,           // last_error() says why; start() retries
     };
 
     UpdateManager() = default;
@@ -51,6 +52,13 @@ class UpdateManager
     // awaits the restart.
     void start();
 
+    // Check only: fetches the latest release and stops at kUpdateAvailable
+    // when it is newer, without downloading anything. The startup offer
+    // uses this; "Update now" then calls start() for the full flow. The
+    // same guards apply: a no-op while a run is in flight or an applied
+    // update awaits the restart.
+    void check();
+
     State state() const
     {
         return state_.load(std::memory_order_acquire);
@@ -66,6 +74,10 @@ class UpdateManager
     // The failure reason for kError (also logged); empty otherwise.
     std::string last_error() const;
 
+    // The newer release tag a check() found (kUpdateAvailable); empty
+    // otherwise. The startup offer shows it in its body.
+    std::string available_tag() const;
+
   private:
     struct DownloadCounts
     {
@@ -74,6 +86,9 @@ class UpdateManager
     };
 
     void run();
+    // start() and check() share this: the state guard, the reset and the
+    // worker spawn. check_only stops run() at the version comparison.
+    void begin_run(bool check_only);
     void fail(const std::string &message);
     void set_state(State state, const std::string &status);
     // Copies one staged file onto the app folder (atomic write). `rel` is
@@ -99,9 +114,14 @@ class UpdateManager
     // the frame thread through progress_percent(). `total` is set once
     // before the worker starts and never changes while it runs.
     DownloadCounts counts_;
+    // True when the running worker is a check() (stops at
+    // kUpdateAvailable) rather than a full start() run. Set before the
+    // worker spawns; the worker is the only reader.
+    std::atomic<bool> check_only_{false};
     mutable std::mutex mutex_;
     std::string status_ = "Check now";
     std::string last_error_;
+    std::string available_tag_;
     std::thread worker_;
 };
 

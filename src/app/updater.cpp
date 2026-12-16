@@ -559,7 +559,7 @@ UpdateManager::~UpdateManager()
         worker_.join();
 }
 
-void UpdateManager::start()
+void UpdateManager::begin_run(bool check_only)
 {
     switch (state())
     {
@@ -572,6 +572,7 @@ void UpdateManager::start()
         return; // in flight, or an applied update awaits the restart
     case State::kIdle:
     case State::kUpToDate:
+    case State::kUpdateAvailable:
     case State::kError:
         break;
     }
@@ -582,11 +583,29 @@ void UpdateManager::start()
         std::lock_guard<std::mutex> lock(mutex_);
         status_ = "Checking...";
         last_error_.clear();
+        available_tag_.clear();
     }
+    check_only_.store(check_only, std::memory_order_release);
     counts_.written.store(0, std::memory_order_relaxed);
     counts_.total = 0;
     state_.store(State::kChecking, std::memory_order_release);
     worker_ = std::thread([this] { run(); });
+}
+
+void UpdateManager::start()
+{
+    begin_run(false);
+}
+
+void UpdateManager::check()
+{
+    begin_run(true);
+}
+
+std::string UpdateManager::available_tag() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return available_tag_;
 }
 
 int UpdateManager::progress_percent() const
@@ -850,6 +869,19 @@ void UpdateManager::run()
     {
         set_state(State::kUpToDate, "Up to date (" + installed + ")");
         hui::sys::log("[update] up to date at %s", installed.c_str());
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        available_tag_ = info.tag_name;
+    }
+    if (check_only_.load(std::memory_order_relaxed))
+    {
+        // The startup check stops here: the frame thread turns the state
+        // into the offer dialog, and "Update now" runs start() for the
+        // full download-and-apply flow.
+        set_state(State::kUpdateAvailable, "Update available (" + info.tag_name + ")");
+        hui::sys::log("[update] %s is newer than %s", info.tag_name.c_str(), installed.c_str());
         return;
     }
 
