@@ -53,6 +53,24 @@ std::string to_text(int value)
     return std::to_string(value);
 }
 
+// Arabic-Indic digits (٠١٢٣٤٥٦٧٨٩, U+0660..U+0669) for the chapter list's
+// Arabic side. They fall inside the Hafs provider's arabic_space range, so
+// they shape and render in the same face as the chapter name. Digits are
+// built most-significant-first; the bidi pass keeps a number a left-to-right
+// island inside the right-to-left run, exactly as Arabic writes it.
+std::string arabic_num(int value)
+{
+    static const char *const kDigits[10] = {"\u0660", "\u0661", "\u0662", "\u0663", "\u0664",
+                                            "\u0665", "\u0666", "\u0667", "\u0668", "\u0669"};
+    const std::string latin = to_text(value < 0 ? 0 : value);
+    std::string out;
+    out.reserve(latin.size() * 3);
+    for (const char c : latin)
+        if (c >= '0' && c <= '9')
+            out += kDigits[c - '0'];
+    return out;
+}
+
 // The verse a screen's list points at lives in the item's tag.
 int tag_of(const hui::ui::ListItem &item)
 {
@@ -247,6 +265,10 @@ bool App::init(const std::string &db_path, const std::string &store_path,
 
     style_list(home_, 92.0f, 30.0f);
     style_list(surahs_, 84.0f, 27.0f);
+    // The chapter list's value carries the Arabic name (with its Arabic-Indic
+    // chapter number); the owner asked for it larger than the default 0.8x
+    // value size so it reads comfortably from the sofa (2026-12-16).
+    surahs_.style.value_size = 34.0f;
     style_list(juz_, 80.0f, 27.0f);
     style_list(bookmarks_, 84.0f, 27.0f);
     style_list(settings_, 84.0f, 27.0f);
@@ -751,6 +773,11 @@ void App::leave_reading()
         juz_.set_active(true);
         break;
     case Screen::kBookmarks:
+        // Bookmarks are the one list whose contents change while the reader
+        // is away (Square toggles a favourite mid-recitation), so re-entering
+        // it must rebuild or a removed/added verse stays stale until the user
+        // exits to home and comes back (owner 2026-12-16).
+        rebuild_bookmarks();
         bookmarks_.set_active(true);
         break;
     case Screen::kSettings:
@@ -814,6 +841,11 @@ void App::style_list(hui::ui::ListView &list, float row_height, float title_size
     // they faded in (owner 2026-12-16: "they should be loading instantly").
     // A zero step swaps the cascade for one quick uniform fade-in.
     list.style.entrance_step = 0.0f;
+    // Overflow scroll: a menu item whose text is wider than its column no
+    // longer ends in "..." — on the focused row it glides across so the whole
+    // line can be read (owner 2026-12-16). Only the focused row moves, and
+    // only when the text actually overflows, so short lists are unaffected.
+    list.style.overflow_scroll_speed = 55.0f;
 }
 
 void App::rebuild_home()
@@ -874,7 +906,10 @@ void App::rebuild_surahs()
         item.title = surah.name_en + "  (" + surah.name_translit + ")";
         item.subtitle = surah.type + "  ·  " + to_text(surah.ayah_count) + " ayat";
         item.badge = to_text(surah.index);
-        item.value = surah.name_ar;
+        // Arabic-Indic chapter number alongside the Latin one in the badge,
+        // then the name (owner 2026-12-16). Number first in logical order so
+        // the bidi pass sets it beside the name in the right-to-left run.
+        item.value = arabic_num(surah.index) + "  " + surah.name_ar;
         item.chevron = true;
         item.tag = surah.index;
         items.push_back(std::move(item));
@@ -964,14 +999,19 @@ void App::rebuild_settings()
                         arabic_size_label(reading_settings_.arabic_size), 4));
     items.push_back(row("Translation text", "The size of the translation",
                         translation_size_label(reading_settings_.translation_size), 5));
-    items.push_back(row("About",
-                        "by Zahir Ali  ·  jet2230@gmail.com  ·  text: Tanzil "
-                        "(tanzil.net/trans)  ·  audio: everyayah.com",
-                        about_version_, 6));
-    items.push_back(row("Software update", "New versions from the project's GitHub releases",
-                        updater_.status_text(), 7));
     items.push_back(row("Downloaded audio", "Keep verse audio on the console for instant replay",
                         audio_keep_cache_ ? "Keep" : "Clear at launch", 8));
+    items.push_back(row("Software update", "New versions from the project's GitHub releases",
+                        updater_.status_text(), 7));
+    // About closes the list and carries no chevron: it has no options
+    // behind it — Cross on it does nothing (owner 2026-12-16: "any item
+    // ... which does not have additional options should not show the '>'").
+    hui::ui::ListItem about = row("About",
+                                  "by Zahir Ali  ·  jet2230@gmail.com  ·  text: Tanzil "
+                                  "(tanzil.net/trans)  ·  audio: everyayah.com",
+                                  about_version_, 6);
+    about.chevron = false;
+    items.push_back(std::move(about));
     settings_.set_items(items);
 }
 
@@ -2296,6 +2336,11 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             case 5:
                 cycle_translation_size();
                 feedback.play(hui::audio::Cue::slider);
+                break;
+            case 6:
+                // About: credits and version only — no options behind it,
+                // so Cross does nothing, and the error cue would only
+                // suggest a fault.
                 break;
             case 7:
                 // Check (or re-check) for a newer release; the row's value
