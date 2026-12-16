@@ -57,7 +57,7 @@ if [[ ! -f $stage/.stamp || $(< "$stage/.stamp") != "$stamp" ]]; then
     for patch in "$root"/ui-kit/patches/*.patch; do
         patch --quiet --directory "$stage.tmp/src" --strip 1 --no-backup-if-mismatch < "$patch"
     done
-    for font in inter-regular inter-semibold montserrat-medium dejavu-sans-mono; do
+    for font in inter-regular inter-semibold montserrat-medium dejavu-sans-mono noto-fallback; do
         cp -- "$kit/assets/fonts/$font.huifont" "$stage.tmp/assets/fonts/"
     done
     cp -- "$kit/assets/fonts/Inter-LICENSE.txt" "$kit/assets/fonts/Montserrat-LICENSE.txt" \

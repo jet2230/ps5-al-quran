@@ -81,6 +81,26 @@ int main()
         hui::sys::park();
     }
 
+    // The basic Inter bakes carry ASCII and a few symbols only, so registry
+    // names like "Diyanet İşleri" or "Süleyman Ateş" drew as "?". One
+    // fallback atlas behind every UI face (the kit's Noto bake) supplies the
+    // accents, Greek, Cyrillic, Hebrew and symbols the main faces lack;
+    // Font::resolve tries the main face, then the fallback, and only then
+    // "?". Arabic and the bundled scripts still come from the ComplexText
+    // provider, which place() checks before both.
+    hui::gfx::Font noto_fallback;
+    hui::ui::FontRef noto_fallback_ref;
+    if (!load_font(renderer, "noto-fallback.huifont", &noto_fallback, &noto_fallback_ref))
+    {
+        hui::sys::log("[alquran] fatal: fallback font init failed: %s",
+                      noto_fallback.error().c_str());
+        hui::sys::park();
+    }
+    regular.set_fallback(&noto_fallback, noto_fallback_ref.texture);
+    semibold.set_fallback(&noto_fallback, noto_fallback_ref.texture);
+    display_font.set_fallback(&noto_fallback, noto_fallback_ref.texture);
+    mono.set_fallback(&noto_fallback, noto_fallback_ref.texture);
+
     // Arabic comes from the bundled Uthmani face (KFGQPC HafsEx1) through
     // the app's ComplexText provider, which App::init wires onto every
     // font; the console's own fonts cover nothing the provider lacks.

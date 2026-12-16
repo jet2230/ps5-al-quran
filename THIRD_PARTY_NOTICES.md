@@ -52,6 +52,11 @@ or later. It bundles and links the following works.
 - **Montserrat Medium** — SIL Open Font License 1.1.
 - **DejaVu Sans Mono** — Bitstream Vera license plus public-domain additions.
 - **Patrick Hand**, **Press Start 2P** — SIL Open Font License 1.1.
+- **Noto fallback atlas** (`noto-fallback.huifont`) — baked from the Noto
+  Sans family (base, Arabic, Hebrew, Symbols) with the interface kit; the
+  accent-and-symbol fallback behind every UI face, so names like
+  "Diyanet İşleri" render instead of showing "?". Copyright 2022 The Noto
+  Project Authors. https://github.com/notofonts
 
 Their license texts ship in `assets/licenses/`.
 
