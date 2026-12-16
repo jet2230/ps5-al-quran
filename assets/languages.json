@@ -1190,17 +1190,6 @@
       "bundled": false
     },
     {
-      "id": "ur.qadri",
-      "lang": "Urdu",
-      "name": "Tahir ul Qadri",
-      "file": "ur.qadri.txt",
-      "url": "https://github.com/jet2230/ps5-al-quran/releases/download/langpacks-v1/ur.qadri.txt",
-      "size": 1836536,
-      "sha256": "5ab8526180f616a0391739296b1519f76d2436a765d8e4d7067eaa92375425a8",
-      "lines": 6236,
-      "bundled": false
-    },
-    {
       "id": "uz.sodik",
       "lang": "Uzbek",
       "name": "Muhammad Sodik Muhammad Yusuf",
