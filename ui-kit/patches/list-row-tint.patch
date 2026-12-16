@@ -1,0 +1,38 @@
+Al-Quran: ListItem tint — a row may carry its own text colour (the app
+tints the reader's selected language/pack/reciter row with the palette
+accent). Alpha 0 (the default) keeps the theme colours, so every other
+list is untouched. The field is appended LAST in the struct so positional
+aggregate initialisers (rebuild_home) don't shift their trailing fields.
+Applies after list-overflow-marquee.patch.
+
+--- a/ui/components/list.hpp
++++ b/ui/components/list.hpp
+@@ -24,6 +24,12 @@
+     bool disabled = false;                     // focusable, but refuses confirm
+     bool header = false;                       // a section title: skipped by the focus
+     int tag = 0;                               // yours
++    // Appended LAST on purpose: rows are commonly built with positional
++    // aggregate initialisation, so a field inserted mid-struct shifts every
++    // initialiser by one and silently leaves `tag` at its default (and flips
++    // `chevron`). New fields go here, never in the middle. (owner 2026-12-16:
++    // a mid-struct `tint` made every main-menu row tag 0 — all opened reader.)
++    gfx::Color tint{0.0f, 0.0f, 0.0f, 0.0f}; // row text colour; alpha 0 = the theme's
+ };
+ 
+ struct ListStyle : ComponentStyle
+--- a/ui/components/list.cpp
++++ b/ui/components/list.cpp
+@@ -279,6 +279,13 @@
+                     ink = ink.with_alpha(0.42f);
+                     quiet = quiet.with_alpha(0.42f);
+                 }
++                // A row may carry its own text colour — the app tints the
++                // reader's selected row with it; alpha 0 keeps the theme's.
++                if (item.tint.a > 0.0f)
++                {
++                    ink = item.tint;
++                    quiet = item.tint;
++                }
+                 float left = row.x + style.padding;
+                 float right = row.x + row.w - style.padding;
+                 if (style.leading_width > 0.0f)

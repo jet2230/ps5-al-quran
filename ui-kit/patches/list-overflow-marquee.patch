@@ -1,0 +1,119 @@
+Al-Quran: ListView overflow scroll — the focused row's title or subtitle
+glides across its column instead of being cut with "...". Gated on the
+new style.overflow_scroll_speed (default 0 = the old truncation), so
+every other list is untouched; the app enables it at 55 px/s.
+
+--- a/ui/components/list.hpp
++++ b/ui/components/list.hpp
+@@ -52,6 +52,13 @@
+     float edge_fade = 0.8f;      // rows fade over this share of a row at the clip edges
+     float entrance_step = 0.03f; // seconds between rows arriving; 0 for none
+     bool pitch_by_position = true;
++    // Overflow scroll: when the focused row's title or subtitle is wider than
++    // its column it glides across instead of being cut with "...". Speed is
++    // pixels per second; 0 (the default) keeps the old truncation. Delay and
++    // pause are the seconds it holds at each end of the glide.
++    float overflow_scroll_speed = 0.0f;
++    float overflow_scroll_delay = 0.4f;
++    float overflow_scroll_pause = 1.2f;
+ };
+ 
+ // A vertical list: one focus that glides, spring scrolling that follows it,
+@@ -133,6 +140,8 @@
+     Scroller scroll_;
+     tween::Spring active_amount_{1.0f, 0.0f, 1.0f};
+     Pulse press_;
++    float marquee_age_ = 0.0f; // overflow-scroll clock: seconds since focus landed
++    int marquee_focus_ = -1;   // the row the clock belongs to
+ };
+ 
+ } // namespace hui::ui
+--- a/ui/components/list.cpp
++++ b/ui/components/list.cpp
+@@ -153,6 +153,15 @@
+ void ListView::update(float dt)
+ {
+     age_ += dt;
++    // Marquee clock: restart it whenever the focus lands on a new row so the
++    // focused row's overflow scroll plays from the start each time.
++    if (focus_ != marquee_focus_)
++    {
++        marquee_focus_ = focus_;
++        marquee_age_ = 0.0f;
++    }
++    else
++        marquee_age_ += dt;
+     highlight_.update(dt, style);
+     scroll_.update(dt, std::max(style.omega(), 14.0f));
+     active_amount_.target = active_ ? 1.0f : 0.0f;
+@@ -319,19 +328,64 @@
+                 }
+ 
+                 const float room = std::max(right - left, 40.0f);
++                // A title or subtitle wider than its column glides across on
++                // the FOCUSED row so the whole text can be read, instead of
++                // being cut with "...". Gated on style.overflow_scroll_speed
++                // > 0 (default 0 = the old truncation), so every other row
++                // and list is untouched.
++                const bool marquee = style.overflow_scroll_speed > 0.0f && i == focus_ && active_;
++                const auto draw_text = [&](std::string_view text, float baseline, float size,
++                                           Color color, bool title_face)
++                {
++                    const float w =
++                        title_face ? paint.label_width(text, size) : paint.body_width(text, size);
++                    if (w <= room || !marquee)
++                    {
++                        if (title_face)
++                            paint.label(fit_label(paint, text, size, room), left, baseline, size,
++                                        color);
++                        else
++                            paint.body(fit_body(paint, text, size, room), left, baseline, size,
++                                       color);
++                        return;
++                    }
++                    const float dist = w - room;
++                    const float travel = dist / style.overflow_scroll_speed;
++                    const float cycle =
++                        style.overflow_scroll_delay + travel + style.overflow_scroll_pause + travel;
++                    const float t = std::fmod(marquee_age_, cycle);
++                    float off = 0.0f;
++                    if (t < style.overflow_scroll_delay)
++                        off = 0.0f;
++                    else if (t < style.overflow_scroll_delay + travel)
++                        off = style.overflow_scroll_speed * (t - style.overflow_scroll_delay);
++                    else if (t < style.overflow_scroll_delay + travel + style.overflow_scroll_pause)
++                        off = dist;
++                    else
++                        off = dist - style.overflow_scroll_speed *
++                                       (t - style.overflow_scroll_delay - travel -
++                                        style.overflow_scroll_pause);
++                    // Keep the glide inside the text column: it must not run
++                    // over the value, the badge or the chevron.
++                    list.push_clip({left, row.y - 10.0f, room, row.h + 20.0f});
++                    if (title_face)
++                        paint.label(text, left - off, baseline, size, color);
++                    else
++                        paint.body(text, left - off, baseline, size, color);
++                    list.pop_clip();
++                };
+                 if (item.subtitle.empty())
+                 {
+-                    paint.label(fit_label(paint, item.title, style.title_size, room), left,
+-                                row.cy() + style.title_size * 0.34f, style.title_size, ink);
++                    draw_text(item.title, row.cy() + style.title_size * 0.34f, style.title_size,
++                              ink, true);
+                 }
+                 else
+                 {
+                     const float block = style.title_size + style.subtitle_size * 1.25f;
+                     const float first = row.cy() - block * 0.5f + style.title_size * 0.84f;
+-                    paint.label(fit_label(paint, item.title, style.title_size, room), left, first,
+-                                style.title_size, ink);
+-                    paint.body(fit_body(paint, item.subtitle, style.subtitle_size, room), left,
+-                               first + style.subtitle_size * 1.3f, style.subtitle_size, quiet);
++                    draw_text(item.title, first, style.title_size, ink, true);
++                    draw_text(item.subtitle, first + style.subtitle_size * 1.3f,
++                              style.subtitle_size, quiet, false);
+                 }
+             }
+         }
