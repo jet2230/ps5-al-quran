@@ -30,6 +30,7 @@ struct ReadingPalette
     hui::gfx::Color accent_soft{}; // the same gold, translucent
     hui::gfx::Color marker_text{}; // the ayah number inside the marker
     hui::gfx::Color rule{};        // hairlines
+    hui::gfx::Color downloaded{};  // the dot on a picker row whose pack is on the device
 
     hui::gfx::BackdropMode backdrop = hui::gfx::BackdropMode::none;
     hui::gfx::Color backdrop_top{};
@@ -50,6 +51,7 @@ inline ReadingPalette dark_reading_palette()
     palette.accent_soft = hui::gfx::Color::rgb(0xc9a44a, 0.16f);
     palette.marker_text = hui::gfx::Color::rgb(0x10141c);
     palette.rule = hui::gfx::Color::rgb(0x2a3140);
+    palette.downloaded = hui::gfx::Color::rgb(0x86c77f);
     palette.backdrop = hui::gfx::BackdropMode::gradient;
     palette.backdrop_top = hui::gfx::Color::rgb(0x161c2a);
     palette.backdrop_bottom = hui::gfx::Color::rgb(0x0c0f16);
@@ -70,6 +72,7 @@ inline ReadingPalette light_reading_palette()
     palette.accent_soft = hui::gfx::Color::rgb(0x8a6d1f, 0.14f);
     palette.marker_text = hui::gfx::Color::rgb(0xf7f2e6);
     palette.rule = hui::gfx::Color::rgb(0xd8cfb8);
+    palette.downloaded = hui::gfx::Color::rgb(0x3f7a34);
     palette.backdrop = hui::gfx::BackdropMode::paper;
     palette.backdrop_top = hui::gfx::Color::rgb(0xf3edde);
     palette.backdrop_bottom = hui::gfx::Color::rgb(0xe9e2cf);

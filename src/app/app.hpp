@@ -131,6 +131,9 @@ class App
     void refocus_language(int keep);
     void enter_language_level(const std::string &lang);
     void leave_language_level();
+    // The languages in A-Z order, each with its pack count — the one order
+    // behind every level-0 row tag.
+    void lang_blocks(std::vector<std::string> *blocks, std::vector<int> *counts) const;
     // The chapter list's LT/RT fast scroll: one clamped step in a direction.
     void scroll_surah_list(int dir);
 

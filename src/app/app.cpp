@@ -271,6 +271,9 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     surahs_.style.value_size = 34.0f;
     style_list(juz_, 80.0f, 27.0f);
     style_list(bookmarks_, 84.0f, 27.0f);
+    // The bookmark value is the chapter's Arabic name; the owner asked for
+    // the same sofa size as the chapter list (2026-12-16).
+    bookmarks_.style.value_size = 34.0f;
     style_list(settings_, 84.0f, 27.0f);
     style_list(reciters_, 84.0f, 27.0f);
     style_list(languages_, 72.0f, 23.0f);
@@ -1224,6 +1227,49 @@ void App::focus_language_row(int registry_index)
         languages_.set_focus(row);
 }
 
+// The registry's language blocks sorted A-Z, each with its pack count. The
+// picker lists languages alphabetically (owner 2026-12-16), and every place
+// that maps a level-0 row tag (kLangRowTagBase - block) back to a language
+// goes through this one order, so rows, tags and focus always agree.
+void App::lang_blocks(std::vector<std::string> *blocks, std::vector<int> *counts) const
+{
+    blocks->clear();
+    counts->clear();
+    for (const LangEntry &entry : lang_entries_)
+    {
+        bool seen = false;
+        for (std::size_t k = 0; k < blocks->size(); ++k)
+            if ((*blocks)[k] == entry.lang)
+            {
+                ++(*counts)[k];
+                seen = true;
+                break;
+            }
+        if (!seen)
+        {
+            blocks->push_back(entry.lang);
+            counts->push_back(1);
+        }
+    }
+    // Sort the names and carry their counts along.
+    std::vector<std::size_t> order(blocks->size());
+    for (std::size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::sort(order.begin(), order.end(),
+              [blocks](std::size_t a, std::size_t b) { return (*blocks)[a] < (*blocks)[b]; });
+    std::vector<std::string> sorted_blocks;
+    std::vector<int> sorted_counts;
+    sorted_blocks.reserve(blocks->size());
+    sorted_counts.reserve(counts->size());
+    for (const std::size_t i : order)
+    {
+        sorted_blocks.push_back((*blocks)[i]);
+        sorted_counts.push_back((*counts)[i]);
+    }
+    blocks->swap(sorted_blocks);
+    counts->swap(sorted_counts);
+}
+
 // Level 0 opens on the reader's own language, so the picker lands where the
 // selection lives rather than on the first language alphabetically.
 void App::focus_active_language()
@@ -1237,21 +1283,15 @@ void App::focus_active_language()
         }
     if (!active.empty())
     {
-        int block = -1;
-        std::string prev;
-        for (const LangEntry &entry : lang_entries_)
-        {
-            if (entry.lang != prev)
+        std::vector<std::string> blocks;
+        std::vector<int> counts;
+        lang_blocks(&blocks, &counts);
+        for (int b = 0; b < static_cast<int>(blocks.size()); ++b)
+            if (blocks[b] == active)
             {
-                ++block;
-                prev = entry.lang;
-            }
-            if (entry.lang == active)
-            {
-                focus_language_row(kLangRowTagBase - block);
+                focus_language_row(kLangRowTagBase - b);
                 return;
             }
-        }
     }
     focus_language_row(selected_lang_index());
 }
@@ -1412,6 +1452,8 @@ void App::rebuild_reciters()
         item.title = rec.label;
         item.subtitle = "Streaming recitation";
         item.value = rec.id == reciter_id_ ? "Selected" : std::string();
+        if (rec.id == reciter_id_)
+            item.tint = palette_.accent;
         item.tag = static_cast<int>(i);
         items.push_back(std::move(item));
     }
@@ -1487,15 +1529,14 @@ void App::rebuild_languages()
     // Drill-down (owner 2026-12-16: "where i click english then it would go
     // into the english selection"): level 0 lists the languages themselves —
     // one row per language — and Cross opens that language's packs at level
-    // 1. The registry keeps its entries grouped by language, so the blocks
-    // are contiguous; language rows carry tags below every special row.
+    // 1. The languages list A-Z (owner 2026-12-16); language rows carry
+    // tags below every special row.
     const std::string needle = ascii_lower(lang_filter_);
     int shown = 0;
     if (lang_level_ == 0)
     {
-        // One row per language: the name, how many packs it carries — or
-        // "Selected" on the reader's own, "Downloading" while one of its
-        // packs is being fetched.
+        // One row per language: the name and how many packs it carries. The
+        // reader's own adds "Selected"; one being fetched says "Downloading".
         std::string active_lang;
         for (const LangEntry &entry : lang_entries_)
             if (entry.id == translation_lang_)
@@ -1513,22 +1554,16 @@ void App::rebuild_languages()
                 }
         std::vector<std::string> blocks;
         std::vector<int> counts;
+        lang_blocks(&blocks, &counts);
+        // The green dot: languages that already carry a pack on the device
+        // (owner 2026-12-16: "show indication of the language packs which
+        // have been downloaded").
+        std::vector<std::string> downloaded_langs;
         for (const LangEntry &entry : lang_entries_)
-        {
-            bool seen = false;
-            for (std::size_t k = 0; k < blocks.size(); ++k)
-                if (blocks[k] == entry.lang)
-                {
-                    ++counts[k];
-                    seen = true;
-                    break;
-                }
-            if (!seen)
-            {
-                blocks.push_back(entry.lang);
-                counts.push_back(1);
-            }
-        }
+            if (!entry.bundled && file_exists(translation_pack_path(entry.file)) &&
+                std::find(downloaded_langs.begin(), downloaded_langs.end(), entry.lang) ==
+                    downloaded_langs.end())
+                downloaded_langs.push_back(entry.lang);
         for (int b = 0; b < static_cast<int>(blocks.size()); ++b)
         {
             const std::string &lang = blocks[b];
@@ -1536,13 +1571,22 @@ void App::rebuild_languages()
                 continue;
             hui::ui::ListItem item;
             item.title = lang;
+            const std::string count_text =
+                std::to_string(counts[b]) + (counts[b] == 1 ? " translation" : " translations");
             if (lang == downloading_lang)
                 item.value = "Downloading";
             else if (lang == active_lang)
-                item.value = "Selected";
+                // The reader's own language keeps its count as well (owner
+                // 2026-12-16: "make sure the number of trans for that
+                // language is still displayed").
+                item.value = "Selected · " + count_text;
             else
-                item.value =
-                    std::to_string(counts[b]) + (counts[b] == 1 ? " translation" : " translations");
+                item.value = count_text;
+            if (lang == active_lang)
+                item.tint = palette_.accent;
+            if (std::find(downloaded_langs.begin(), downloaded_langs.end(), lang) !=
+                downloaded_langs.end())
+                item.swatch = palette_.downloaded;
             item.tag = kLangRowTagBase - b;
             items.push_back(std::move(item));
             ++shown;
@@ -1563,6 +1607,10 @@ void App::rebuild_languages()
             hui::ui::ListItem item;
             item.title = entry.name;
             item.value = lang_value_for(entry);
+            if (translation_lang_ == entry.id)
+                item.tint = palette_.accent;
+            if (!entry.bundled && file_exists(translation_pack_path(entry.file)))
+                item.swatch = palette_.downloaded;
             item.tag = static_cast<int>(i);
             items.push_back(std::move(item));
             ++shown;
