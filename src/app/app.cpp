@@ -44,6 +44,9 @@ constexpr float kLangFilterListBottom = 606.0f;
 // their language block — clear of the special rows (-1 list failed, -2 no
 // matches) and the pack rows (tag >= 0, level 1).
 constexpr int kLangRowTagBase = -10;
+// The cadence of the chapter list's held LT/RT scroll: one chapter per
+// tick — about 17 a second, the whole mushaf in some seven.
+constexpr float kSurahScrollRepeat = 0.06f;
 
 std::string to_text(int value)
 {
@@ -846,6 +849,20 @@ void App::rebuild_home()
     // the original Settings Quit row was deliberately chevron-free too).
     items.push_back({"Quit", "Exit Noble Quran", "", "", kNoSwatch, false, false, false, 5});
     home_.set_items(items);
+}
+
+// One LT/RT step of the chapter list: clamp at the ends, no wrap — the
+// reader who holds RT to the bottom stays at the last chapter.
+void App::scroll_surah_list(int dir)
+{
+    const int count = static_cast<int>(surahs_.items().size());
+    int next = surahs_.focus() + dir;
+    if (next < 0)
+        next = 0;
+    else if (next >= count)
+        next = count - 1;
+    if (next != surahs_.focus())
+        surahs_.set_focus(next);
 }
 
 void App::rebuild_surahs()
@@ -2170,6 +2187,30 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             show_home();
             feedback.play(hui::audio::Cue::back);
         }
+        // LT/RT fast-scrolls the chapter list (owner 2026-12-16: "browsing
+        // the chapters ... takes a while if I want to choose one at the
+        // end"): a fresh press steps one chapter at once, and holding keeps
+        // stepping until the trigger is released.
+        const bool trigger_down = input.is_held(Action::jump_next);
+        const bool trigger_up = input.is_held(Action::jump_prev);
+        const int scroll_dir = trigger_down == trigger_up ? 0 : (trigger_down ? 1 : -1);
+        if (scroll_dir == 0)
+            surah_scroll_dir_ = 0;
+        else
+        {
+            if (scroll_dir != surah_scroll_dir_)
+            {
+                surah_scroll_dir_ = scroll_dir;
+                surah_scroll_timer_ = kSurahScrollRepeat;
+                scroll_surah_list(scroll_dir);
+            }
+            surah_scroll_timer_ -= dt;
+            while (surah_scroll_timer_ <= 0.0f)
+            {
+                surah_scroll_timer_ += kSurahScrollRepeat;
+                scroll_surah_list(scroll_dir);
+            }
+        }
         surahs_.update(dt);
         break;
     }
@@ -2860,6 +2901,18 @@ void App::draw(hui::ui::Canvas &canvas, float time)
             // buttons — it stays prose; the other two get glyph legends.
             hui::ui::text(list, fonts_->regular, "Verses saved with Square while reading",
                           kSafeMargin, 200.0f, 21.0f, palette_.text_muted);
+        else if (screen_ == Screen::kSurahs)
+        {
+            // The chapter list carries the LT/RT fast scroll, so the legend
+            // teaches it (owner 2026-12-16: "add to legend").
+            static const hui::ui::Hint kHints[] = {
+                {hui::ui::Button::cross, "Open"},
+                {hui::ui::Button::l2, "Up"},
+                {hui::ui::Button::r2, "Down"},
+                {hui::ui::Button::circle, "Back"},
+            };
+            draw_button_hints(canvas, {0.0f, 175.0f, 1920.0f, 64.0f}, kHints, 4);
+        }
         else
         {
             static const hui::ui::Hint kHints[] = {

@@ -131,6 +131,8 @@ class App
     void refocus_language(int keep);
     void enter_language_level(const std::string &lang);
     void leave_language_level();
+    // The chapter list's LT/RT fast scroll: one clamped step in a direction.
+    void scroll_surah_list(int dir);
 
     // ---- list contents ----
     void rebuild_home();
@@ -342,6 +344,11 @@ class App
     // of lang_browse_lang_ (owner 2026-12-16).
     int lang_level_ = 0;
     std::string lang_browse_lang_;
+    // The chapter list's LT/RT fast scroll: the held direction (0 when
+    // neither or both triggers are down) and the seconds until the next
+    // repeat step.
+    int surah_scroll_dir_ = 0;
+    float surah_scroll_timer_ = 0.0f;
     hui::ui::Keyboard lang_search_kb_;
     // "Downloaded audio" setting: keep the recitation cache between sessions
     // (the default), or clear it at launch so fragments never linger.
