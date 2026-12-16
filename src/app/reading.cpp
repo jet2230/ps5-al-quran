@@ -189,6 +189,24 @@ std::string to_text(int value)
     return std::to_string(value);
 }
 
+// Arabic-Indic digits (٠١٢٣٤٥٦٧٨٩, U+0660..U+0669) — the chapter list already
+// shows them and the reader's heading and verse markers do too (owner
+// 2026-12-16). They fall inside the Hafs provider's arabic_space range, so
+// they shape and render in the same face as the Arabic text; the bidi pass
+// keeps a number a left-to-right island.
+std::string arabic_num(int value)
+{
+    static const char *const kDigits[10] = {"\u0660", "\u0661", "\u0662", "\u0663", "\u0664",
+                                            "\u0665", "\u0666", "\u0667", "\u0668", "\u0669"};
+    const std::string latin = to_text(value < 0 ? 0 : value);
+    std::string out;
+    out.reserve(latin.size() * 3);
+    for (const char c : latin)
+        if (c >= '0' && c <= '9')
+            out += kDigits[c - '0'];
+    return out;
+}
+
 // The words of one wrapped line. The wrap only breaks at spaces, so a line's
 // words are whole and splitting on the space is exact; the verse-global word
 // index the highlight needs is the running sum of these counts across the
@@ -643,7 +661,10 @@ void ReadingView::draw(hui::ui::Canvas &canvas)
     // ---- the surah heading ----
     if (info != nullptr)
     {
-        hui::ui::text(list, fonts_->semibold, to_text(info->index) + ".  " + info->name_en,
+        // Both numeral systems side by side (owner 2026-12-16): the Western
+        // number and the Arabic-Indic one, then the name.
+        hui::ui::text(list, fonts_->semibold,
+                      to_text(info->index) + " " + arabic_num(info->index) + ".  " + info->name_en,
                       kSafeMargin, 126.0f, 34.0f, palette_.text);
         std::string meta = info->type + "  ·  " + to_text(info->ayah_count) + " ayat";
         if (current != nullptr)
@@ -895,8 +916,9 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
         const float marker_y = last_baseline - settings_.arabic_size * 0.30f;
         list.circle(marker_x, marker_y, 17.0f, palette_.accent);
         list.ring(marker_x, marker_y, 18.6f, 1.4f, palette_.accent_soft);
-        hui::ui::text(list, fonts_->semibold, to_text(block.ayah->aya), marker_x, marker_y + 6.0f,
-                      17.0f, palette_.marker_text, hui::gfx::Align::center);
+        hui::ui::text(list, fonts_->semibold,
+                      to_text(block.ayah->aya) + " " + arabic_num(block.ayah->aya), marker_x,
+                      marker_y + 6.0f, 17.0f, palette_.marker_text, hui::gfx::Align::center);
     }
 
     if (!block.translation_lines.empty())
