@@ -79,6 +79,23 @@ reservations):
 
 ## Current state (2026-12-16)
 
+- Release [`01.000.008`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.008):
+  `PPSA99040.zip` (44,338,633 B, sha256
+  `d365863f8b38914530856b8350c270ce4619a4298d6f57652d9dbf2540bf454d`),
+  tag on the `contentVersion` bump commit `8056280`. Feature release (not
+  data-only): `eboot.bin` is
+  `85571d01b57aec9b9075c7d6d7711a7724ec6ae394db11b53b4ff0e24584d282`,
+  hardware-verified by the owner 2026-12-16. Ships the drill-down
+  translation-language picker, the on-device cached + bundled language
+  registry, the download progress bar, L2/R2 chapter fast-scroll, the
+  reorganised settings (About last, no chevron on inert rows), larger
+  Arabic chapter names with Arabic-Indic numerals, the bookmark rebuild
+  on returning from the reader, the focused-row overflow scroll, the
+  word-highlight fallback for reciters without a sync pack, the pause
+  that keeps the unheard tail, and the re-aligned full AbdulKareem pack
+  (6,231 verses). Update PR
+  [darkxex/ps5-homebrew-catalog#1838](https://github.com/darkxex/ps5-homebrew-catalog/pull/1838)
+  auto-merged 2026-12-16; the store serves 008.
 - Release [`01.000.007`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.007):
   `PPSA99040.zip` (44,014,262 B, sha256
   `fe883bd54e8c82c3b202f2339d38210548f50ae381606362459f2d18e508f80f`),
@@ -95,7 +112,7 @@ reservations):
   instead of dying on them, and a 6,229-verse re-run is in progress).
   Update PR
   [darkxex/ps5-homebrew-catalog#1833](https://github.com/darkxex/ps5-homebrew-catalog/pull/1833)
-  auto-merged 2026-12-16 (merge commit `b2e5b05`); the store serves 007.
+  auto-merged 2026-12-16 (merge commit `b2e5b05`).
 - [`01.000.006`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.006)
   (tag `894bbdc`, published 2026-12-14; zip 40,009,350 B, sha256
   `198f66913bf360e6801b6e2337cc106ecb9351ba5ed948af9bcb9b87fe9b1d17`;
@@ -104,7 +121,7 @@ reservations):
   the word-highlight release. This section was not updated when 006
   shipped and stayed stale at 005 — this bullet is the catch-up.
 - The in-app updater polls `releases/latest`, so installed copies are
-  offered the 007 update immediately; no store action beyond the merged
+  offered the 008 update immediately; no store action beyond the merged
   record.
 - History: [`01.000.005`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.005)
   (PR [#1792](https://github.com/darkxex/ps5-homebrew-catalog/pull/1792),

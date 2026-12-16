@@ -148,6 +148,14 @@ path). Recreate that directory and link, then launch again.
   in the upstream everyayah.com source — byte-identical on every fetch,
   they fail to decode and skip during playback; the pack will cover them
   if the source is ever fixed.
+- `01.000.008` — feature release: drill-down translation-language picker
+  with the on-device cached + bundled registry (instant offline load) and
+  a download progress bar; L2/R2 chapter fast-scroll; reorganised settings
+  (About last, no chevron on inert rows); larger Arabic chapter names with
+  Arabic-Indic numerals; bookmarks refresh on returning from the reader;
+  overflowing menu labels glide on the focused row; word-highlight fallback
+  for reciters without a sync pack; the pause keeps the unheard tail; and
+  the re-aligned full AbdulKareem pack. Hardware-verified by the owner.
 
 The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was
