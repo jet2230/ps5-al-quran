@@ -183,7 +183,9 @@ class RecitationPlayer
     }
     // Seconds of the current verse's audio the mixer has consumed: the
     // word highlight's clock. Frames written minus buffered minus discarded
-    // is exactly what played, and it survives a pause's ring clear.
+    // is exactly what played. A pause freezes the clock: the ring keeps its
+    // unheard frames (the mixer stream detaches for silence) so resume
+    // continues the verse where it stopped.
     float position() const;
     // The current verse's audio duration in milliseconds, as the demuxer
     // reported it when the decode opened the file (0 while unknown or when
@@ -246,6 +248,10 @@ class RecitationPlayer
     // Written by the decode thread when it opens the file, read by the frame
     // thread through the accessor.
     std::atomic<std::int32_t> verse_duration_ms_{0};
+    // Whether the mixer's slot 0 currently holds the ring: a pause detaches
+    // it (immediate silence, unheard frames kept in the ring for resume);
+    // resume, a new play() and stop() re-attach it. Guarded by mutex_.
+    bool mixer_attached_ = true;
     Repeat repeat_ = Repeat::kNone;
     bool stop_ = false;
     bool eof_pending_ = false;

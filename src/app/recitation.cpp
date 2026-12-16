@@ -247,21 +247,35 @@ float RecitationPlayer::position() const
 
 void RecitationPlayer::play(int surah, int ayah)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    target_ = Target{surah, ayah, ++generation_};
-    next_ = Target{};
-    eof_pending_ = false;
-    fetch_failures_ = 0;
-    state_ = State::kLoading;
-    // A new verse is a new audio clock. Without this the position keeps
-    // counting the previous verse's frames, lands past the new verse's last
-    // measured word and the word highlight silently dies on every auto
-    // advance (seen on hardware, 2026-12-14).
-    frames_written_.store(0, std::memory_order_relaxed);
-    frames_discarded_.store(0, std::memory_order_relaxed);
-    eof_decode_done_ = false;
-    hui::sys::log("[recitation] play %d:%d (generation %llu)", surah, ayah,
-                  static_cast<unsigned long long>(generation_));
+    bool reattach_mixer = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        target_ = Target{surah, ayah, ++generation_};
+        next_ = Target{};
+        eof_pending_ = false;
+        fetch_failures_ = 0;
+        state_ = State::kLoading;
+        // A new verse is a new audio clock. Without this the position keeps
+        // counting the previous verse's frames, lands past the new verse's last
+        // measured word and the word highlight silently dies on every auto
+        // advance (seen on hardware, 2026-12-14).
+        frames_written_.store(0, std::memory_order_relaxed);
+        frames_discarded_.store(0, std::memory_order_relaxed);
+        eof_decode_done_ = false;
+        // Bleed guard: a pause keeps the ring's unheard frames, so a verse
+        // chosen from the paused state must not carry them into the new
+        // verse's audio clock.
+        ring_.drain();
+        if (!mixer_attached_)
+        {
+            mixer_attached_ = true;
+            reattach_mixer = true;
+        }
+        hui::sys::log("[recitation] play %d:%d (generation %llu)", surah, ayah,
+                      static_cast<unsigned long long>(generation_));
+    }
+    if (reattach_mixer && mixer_ != nullptr)
+        mixer_->swap_stream(0, &ring_);
 }
 
 void RecitationPlayer::prefetch(int surah, int ayah)
@@ -274,6 +288,8 @@ void RecitationPlayer::prefetch(int surah, int ayah)
 void RecitationPlayer::toggle(int surah, int ayah)
 {
     bool clear_ring = false;
+    bool detach_mixer = false;
+    bool reattach_mixer = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         switch (state_)
@@ -289,15 +305,24 @@ void RecitationPlayer::toggle(int surah, int ayah)
                           static_cast<unsigned long long>(generation_));
             break;
         case State::kPlaying:
-            // Tap pauses: the decode loop freezes on kPaused and the ring
-            // is cleared so the pause lands at once; resume continues the
-            // verse where it stopped (the decoder keeps its file position).
+            // Tap pauses: the decode loop freezes on kPaused and the
+            // recitation stream detaches from the mixer, so the pause lands
+            // at once. The ring KEEPS its unheard frames — draining them
+            // here lost the verse tail: resume then found an empty ring and,
+            // with the decode already finished, the eof-advance path skipped
+            // the remainder (owner-reported tail cut; logs 2026-12-16:
+            // 3:1 and 3:7 advanced ~1.3 s early right after a resume).
+            // Detaching keeps the frames; resume re-attaches and continues
+            // the verse exactly where the pause landed.
             state_ = State::kPaused;
-            clear_ring = true;
+            mixer_attached_ = false;
+            detach_mixer = true;
             hui::sys::log("[recitation] toggle %d:%d -> pause", surah, ayah);
             break;
         case State::kPaused:
             state_ = State::kPlaying;
+            mixer_attached_ = true;
+            reattach_mixer = true;
             hui::sys::log("[recitation] toggle %d:%d -> resume", surah, ayah);
             break;
         case State::kLoading:
@@ -310,10 +335,14 @@ void RecitationPlayer::toggle(int surah, int ayah)
             break;
         }
     }
+    if (detach_mixer && mixer_ != nullptr)
+        mixer_->swap_stream(0, nullptr);
+    if (reattach_mixer && mixer_ != nullptr)
+        mixer_->swap_stream(0, &ring_);
     if (clear_ring)
     {
-        // A pause clears the buffer: the frames in it were decoded but never
-        // heard, so they count as discarded, not played.
+        // A cancel-while-loading throws the buffered frames away: they were
+        // decoded but never heard, so they count as discarded, not played.
         frames_discarded_.fetch_add(ring_.available(), std::memory_order_relaxed);
         ring_.drain();
     }
@@ -321,10 +350,18 @@ void RecitationPlayer::toggle(int surah, int ayah)
 
 void RecitationPlayer::stop()
 {
+    bool reattach_mixer = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_locked();
+        if (!mixer_attached_)
+        {
+            mixer_attached_ = true;
+            reattach_mixer = true;
+        }
     }
+    if (reattach_mixer && mixer_ != nullptr)
+        mixer_->swap_stream(0, &ring_);
     frames_discarded_.fetch_add(ring_.available(), std::memory_order_relaxed);
     ring_.drain();
     frames_written_.store(0, std::memory_order_relaxed);
@@ -403,7 +440,12 @@ void RecitationPlayer::update(float /*dt*/)
     }
     if (due && on_advance_)
     {
-        hui::sys::log("[recitation] advance from %d:%d", surah, ayah);
+        // Position at the advance, next to the offline file duration: if this
+        // ever lands short of the file's length the reciter's tail is being
+        // cut (owner, 2026-12-14), and the gap names the culprit.
+        hui::sys::log(
+            "[recitation] advance from %d:%d at %.3f s (written %llu)", surah, ayah, position(),
+            static_cast<unsigned long long>(frames_written_.load(std::memory_order_relaxed)));
         on_advance_(surah, ayah);
     }
 }
@@ -1078,7 +1120,9 @@ void RecitationPlayer::decode_loop()
         if (session_done)
         {
             session_completed = true;
-            hui::sys::log("[recitation] EOF %03d%03d", target.surah, target.ayah);
+            hui::sys::log(
+                "[recitation] EOF %03d%03d after %llu frames", target.surah, target.ayah,
+                static_cast<unsigned long long>(frames_written_.load(std::memory_order_relaxed)));
             std::lock_guard<std::mutex> lock(mutex_);
             // Only an active recitation advances: a stop (generation bump)
             // that landed while the decoder was finishing must not queue the
