@@ -39,14 +39,15 @@ GPL-3.0-or-later.
   dead network.
 - **Word-by-word recitation highlight.** The verse being recited lights
   up word by word in the accent colour, shaped and wrapped like the rest
-  of the Mushaf. Timings are measured, not guessed: every one of the
-  6,236 ayahs of the Yasser Ad-Dussary recitation was force-aligned
-  offline (Whisper large-v3 word timestamps against the Uthmani text) and
-  shipped as a per-reciter sync pack with a per-ayah size-and-hash drift
-  guard, so a re-recorded file can never mis-light a verse. Reciters
-  without a pack fall back to character-weighted estimates, the last word
-  stays lit until the reciter's final syllable, and the page only turns
-  when the audio has truly finished.
+  of the Mushaf. Timings are measured, not guessed: fourteen reciters
+  were force-aligned offline (Whisper large-v3 word timestamps against
+  the Uthmani text) and ship as per-reciter sync packs covering all
+  6,236 ayahs each, plus a partial pack for Muhammad AbdulKareem. Every
+  pack carries a per-ayah size-and-hash drift guard, so a re-recorded
+  file can never mis-light a verse. Verses without a measured timing —
+  and reciters without a pack — fall back to character-weighted
+  estimates, the last word stays lit until the reciter's final syllable,
+  and the page only turns when the audio has truly finished.
 - **DualSense all the way down.** X select, O back, L2/R2 ayah, Triangle
   verse actions, Square bookmark, Options settings — visible focus,
   sofa-distance legibility, no mouse dependency.
@@ -136,6 +137,10 @@ path). Recreate that directory and link, then launch again.
   park that looped a verse with repeat off.
 - `langpacks-v1` — pre-release carrying the language registry and the
   114 translation packs the in-app downloader fetches.
+- `01.000.007` — data-only release: measured word-highlight packs now
+  cover fourteen reciters in full (Muhsin Al-Qasim and Sahl Yassin added)
+  plus a partial Muhammad AbdulKareem pack (the first 62 verses). The
+  app build is byte-identical to `01.000.006`.
 
 The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was

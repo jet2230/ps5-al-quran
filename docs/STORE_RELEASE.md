@@ -77,27 +77,41 @@ reservations):
   version bumps automatically — updating the record is then just fixing the
   proposed PR.
 
-## Current state (2026-12-14)
+## Current state (2026-12-16)
 
-- Release [`01.000.005`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.005):
-  `PPSA99040.zip` (39,702,747 B, sha256
-  `f6576e9c99dc68b09c65ca548e049babef131de212dd1bca2a8b9a9db4ddf0f4`),
-  tag on the `contentVersion` bump commit `6d8ad7e`. This is the build
-  where every translation language pack renders (script faces,
-  multi-script shaping, CJK wrapping).
-- Update PR [darkxex/ps5-homebrew-catalog#1792](https://github.com/darkxex/ps5-homebrew-catalog/pull/1792):
-  bumps the listing `01.000.001 → 01.000.005` and carries the "Noble
-  Quran PS5" rename to match `titleName`; **merged 2026-12-14** (merge
-  commit `802f15c`) after the maintainer hand-review the rename routes
-  it to. The store serves 005 from `prosperostore.net/app/PPSA99040/`,
-  zip sha verified against the release asset.
+- Release [`01.000.007`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.007):
+  `PPSA99040.zip` (44,014,262 B, sha256
+  `fe883bd54e8c82c3b202f2339d38210548f50ae381606362459f2d18e508f80f`),
+  tag on the `contentVersion` bump commit `95e5723`. Data-only release:
+  `eboot.bin` is byte-identical to the 006 artifact
+  (`58aa0151fab96b03e6a1ce82b6d4a93b8e18f911cb5980bd3beb6ec8a8686369`,
+  verified against the published 006 zip). Ships fifteen word-highlight
+  sync packs — fourteen reciters in full (Muhsin Al-Qasim and Sahl
+  Yassin added) plus a partial Muhammad AbdulKareem pack (the first 62
+  verses). Update PR
+  [darkxex/ps5-homebrew-catalog#1833](https://github.com/darkxex/ps5-homebrew-catalog/pull/1833)
+  auto-merged 2026-12-16 (merge commit `b2e5b05`); the store serves 007.
+- [`01.000.006`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.006)
+  (tag `894bbdc`, published 2026-12-14; zip 40,009,350 B, sha256
+  `198f66913bf360e6801b6e2337cc106ecb9351ba5ed948af9bcb9b87fe9b1d17`;
+  catalog PR
+  [#1801](https://github.com/darkxex/ps5-homebrew-catalog/pull/1801)) is
+  the word-highlight release. This section was not updated when 006
+  shipped and stayed stale at 005 — this bullet is the catch-up.
 - The in-app updater polls `releases/latest`, so installed copies are
-  already offered the 005 update; no store merge needed for that.
-- The first listing, [`01.000.001`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.001)
-  via PR [#1776](https://github.com/darkxex/ps5-homebrew-catalog/pull/1776),
-  is merged; it was the version the store served until #1792 merged.
-- `v1.0.0` remains the GitHub release with the `.ffpfsc` image +
-  `SHA256SUMS` for manual installs.
+  offered the 007 update immediately; no store action beyond the merged
+  record.
+- History: [`01.000.005`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.005)
+  (PR [#1792](https://github.com/darkxex/ps5-homebrew-catalog/pull/1792),
+  merged 2026-12-14, merge commit `802f15c`) is the build where every
+  translation language pack renders (script faces, multi-script shaping,
+  CJK wrapping). The first listing
+  [`01.000.001`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.001)
+  came via PR
+  [#1776](https://github.com/darkxex/ps5-homebrew-catalog/pull/1776).
+  `v1.0.0` was the first GitHub release with the `.ffpfsc` image +
+  `SHA256SUMS`; from 005 on, every store release carries those too for
+  manual installs.
 
 ## External references
 
