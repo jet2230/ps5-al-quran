@@ -2162,6 +2162,7 @@ void App::draw(hui::ui::Canvas &canvas, float time)
                 highlight.ayah = recitation_->ayah();
                 highlight.position_s = recitation_->position();
                 highlight.cached_bytes = recitation_->cached_bytes(highlight.surah, highlight.ayah);
+                highlight.duration_s = recitation_->verse_duration_ms() / 1000.0f;
                 highlight.pack = sync_pack_.get();
             }
         }

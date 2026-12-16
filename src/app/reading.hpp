@@ -44,6 +44,10 @@ struct HighlightState
     int ayah = 0;
     float position_s = 0.0f;
     std::int64_t cached_bytes = -1;
+    // The playing verse's audio duration in seconds, as the player's demuxer
+    // reported it (0 when unknown): the estimate's denominator for verses the
+    // pack does not cover.
+    float duration_s = 0.0f;
     const SyncPack *pack = nullptr;
 };
 

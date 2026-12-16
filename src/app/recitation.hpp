@@ -185,6 +185,14 @@ class RecitationPlayer
     // word highlight's clock. Frames written minus buffered minus discarded
     // is exactly what played, and it survives a pause's ring clear.
     float position() const;
+    // The current verse's audio duration in milliseconds, as the demuxer
+    // reported it when the decode opened the file (0 while unknown or when
+    // the demuxer cannot tell). The highlight's Tier 1 estimate divides it
+    // across the words of verses the sync pack does not cover.
+    std::int32_t verse_duration_ms() const
+    {
+        return verse_duration_ms_.load(std::memory_order_acquire);
+    }
     // The cached file's size in bytes, or -1 when the verse is not cached:
     // the sync pack's drift guard compares it to the aligned audio's size.
     std::int64_t cached_bytes(int surah, int ayah) const;
@@ -234,6 +242,10 @@ class RecitationPlayer
     // and those frames were decoded but never heard.
     std::atomic<std::uint64_t> frames_written_{0};
     std::atomic<std::uint64_t> frames_discarded_{0};
+    // The current verse's duration in milliseconds (see verse_duration_ms()).
+    // Written by the decode thread when it opens the file, read by the frame
+    // thread through the accessor.
+    std::atomic<std::int32_t> verse_duration_ms_{0};
     Repeat repeat_ = Repeat::kNone;
     bool stop_ = false;
     bool eof_pending_ = false;

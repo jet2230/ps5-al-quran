@@ -822,6 +822,19 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
         highlight_on && highlight_.pack != nullptr
             ? highlight_.pack->find(verse_key(highlight_.surah, highlight_.ayah))
             : nullptr;
+    // The pack covers most verses but not every reciter or verse: when it has
+    // no entry the estimate still needs a duration, and the player's demuxer
+    // supplied one. Without this fallback the words stayed dark for a reciter
+    // without a pack (owner-reported 2026-12-16: Muhammad AbdulKareem never
+    // lit a word) and for verses a pack lacks (a partial pack's tail, an
+    // upstream-missing verse). A zero-score verse takes the estimate branch
+    // in recited_word(), which divides the duration across the words.
+    SyncVerse duration_only;
+    if (highlight_on && verse_timing == nullptr && highlight_.duration_s > 0.0f)
+    {
+        duration_only.dur_ms = static_cast<std::int32_t>(highlight_.duration_s * 1000.0f);
+        verse_timing = &duration_only;
+    }
     const int current_word = highlight_on
                                  ? recited_word(verse_timing, block.ayah->arabic,
                                                 highlight_.position_s, highlight_.cached_bytes)

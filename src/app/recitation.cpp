@@ -871,6 +871,16 @@ void RecitationPlayer::decode_loop()
             avformat_free_context(format);
             continue;
         }
+        // The demuxer knows the verse's length before a single frame decodes
+        // (the mp3 header carries it, or the CBR size implies it; the value
+        // is in AV_TIME_BASE microseconds). The highlight's Tier 1 estimate
+        // divides this across the words of verses the sync pack does not
+        // cover; 0 when the demuxer cannot tell, and those verses simply
+        // stay unlit until a pack reaches them.
+        std::int32_t verse_ms = 0;
+        if (format->duration > 0)
+            verse_ms = static_cast<std::int32_t>(format->duration / 1000);
+        verse_duration_ms_.store(verse_ms, std::memory_order_release);
         for (unsigned int i = 0; i < format->nb_streams; ++i)
         {
             if (format->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
