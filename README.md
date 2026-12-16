@@ -31,7 +31,10 @@ GPL-3.0-or-later.
   whitespace, and a home screen with Continue Reading.
 - **Complete navigation.** All 114 surahs, 30 juz, real Madina pages,
   ayah jump, search, bookmarks, reading history, and a persisted last
-  position that survives reboots.
+  position that survives reboots. The chapter list pairs each surah's
+  Arabic name (set large) with its Arabic-Indic number, and a menu label
+  too long for its row glides smoothly across when focused so nothing is
+  lost to "...".
 - **Recitation.** Streaming-first ayah audio from fifteen reciters
   (everyayah.com), switchable from the Mushaf, with verified URL
   mapping, continuous playback, auto-advance across surahs, an

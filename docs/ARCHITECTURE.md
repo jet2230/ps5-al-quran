@@ -95,11 +95,14 @@ root cause and options in docs/TROUBLESHOOTING.md.
 
 Home (continue reading, surahs, juz, pages, bookmarks, history, settings, quit) ·
 Reading (Mushaf-style: surah header, arabic dominant, translation beneath,
-recitation highlight, verse actions) · Surah list (114, AR/EN names, ayah
-counts, Meccan/Medinan, revelation order) · Juz list (30, validated starts) ·
+recitation highlight, verse actions) · Surah list (114, AR/EN names with
+Arabic-Indic chapter numerals, ayah counts, Meccan/Medinan, revelation order) ·
+Juz list (30, validated starts) ·
 Page jump (604) · Audio player (reciter, surah/ayah, progress, repeat, volume;
-also an overlay from the reading screen) · Settings (theme, sizes, translation
-on/off + choice, font size, audio cache, reset, about/licences).
+also an overlay from the reading screen) · Settings (theme, translation on/off
+and language, reciter, Arabic and translation text sizes, downloaded-audio
+cache, software update, about — about sits last, and a row with nothing behind
+it carries no chevron).
 
 Themes: dark charcoal + gold/emerald accents; light parchment reading surface.
 Kit themes as the base, custom palette for the Mushaf look.
@@ -109,7 +112,9 @@ Kit themes as the base, custom palette for the Mushaf look.
 D-pad/stick: move focus & scroll ayahs · X: open/select · O: back ·
 L1/R1: prev/next surah (lists) or page (reading) · L2/R2: prev/next ayah ·
 Triangle: verse actions · Square: bookmark · Options: reading/settings menu ·
-Share-ish: player overlay via Triangle menu. Focus glides (kit motion).
+Share-ish: player overlay via Triangle menu. Focus glides (kit motion); a
+focused row whose label is wider than its column glides across so the whole
+line stays readable instead of ending in "...".
 
 ## Threading & performance
 
