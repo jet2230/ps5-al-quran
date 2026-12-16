@@ -88,7 +88,12 @@ reservations):
   verified against the published 006 zip). Ships fifteen word-highlight
   sync packs — fourteen reciters in full (Muhsin Al-Qasim and Sahl
   Yassin added) plus a partial Muhammad AbdulKareem pack (the first 62
-  verses). Update PR
+  verses). Seven AbdulKareem verses (2:56, 5:3, 5:45, 9:120, 20:133,
+  26:200, 30:12) are corrupt in the upstream everyayah.com source —
+  byte-identical on every fetch, they fail to decode and skip during
+  playback (recorded 2026-12-16; the aligner now skips undecodable files
+  instead of dying on them, and a 6,229-verse re-run is in progress).
+  Update PR
   [darkxex/ps5-homebrew-catalog#1833](https://github.com/darkxex/ps5-homebrew-catalog/pull/1833)
   auto-merged 2026-12-16 (merge commit `b2e5b05`); the store serves 007.
 - [`01.000.006`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.006)

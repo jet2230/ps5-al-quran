@@ -148,9 +148,17 @@ def main():
         if not os.path.exists(audio):
             print(f"[{verse}] audio missing, skipped", flush=True)
             continue
-        segments, info = model.transcribe(
-            audio, language="ar", word_timestamps=True,
-            condition_on_previous_text=False, beam_size=5, vad_filter=False)
+        try:
+            segments, info = model.transcribe(
+                audio, language="ar", word_timestamps=True,
+                condition_on_previous_text=False, beam_size=5, vad_filter=False)
+        except Exception as exc:  # corrupt source file: skip, never kill the run
+            # 2026-12-16: seven everyayah copies for this reciter are corrupt
+            # server-side (truncated/garbage, byte-identical on re-fetch); the
+            # run died at 2:56 with av's InvalidDataError before this guard.
+            print(f"[{verse}] audio undecodable, skipped ({type(exc).__name__})",
+                  flush=True)
+            continue
         segments = list(segments)
         whisper_words = [(w.word, w.start, w.end)
                          for seg in segments for w in (seg.words or [])]

@@ -140,7 +140,11 @@ path). Recreate that directory and link, then launch again.
 - `01.000.007` — data-only release: measured word-highlight packs now
   cover fourteen reciters in full (Muhsin Al-Qasim and Sahl Yassin added)
   plus a partial Muhammad AbdulKareem pack (the first 62 verses). The
-  app build is byte-identical to `01.000.006`.
+  app build is byte-identical to `01.000.006`. Seven verses of his
+  recitation (2:56, 5:3, 5:45, 9:120, 20:133, 26:200, 30:12) are corrupt
+  in the upstream everyayah.com source — byte-identical on every fetch,
+  they fail to decode and skip during playback; the pack will cover them
+  if the source is ever fixed.
 
 The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was
