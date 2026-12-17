@@ -253,7 +253,9 @@ void ReadingView::set_settings(const ReadingSettings &settings)
                                     settings.translation_size != settings_.translation_size ||
                                     settings.show_translation != settings_.show_translation;
     settings_ = settings;
-    palette_ = settings.dark ? dark_reading_palette() : light_reading_palette();
+    // The palette arrives through set_palette — the app's theme choice, be
+    // it a preset or the reader's custom paint. Re-deriving it from the old
+    // dark flag here would wash that choice out on every settings apply.
     if (typography_changed)
     {
         cache_signature_.clear(); // the next draw rebuilds the layout
@@ -916,28 +918,28 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
         baseline += arabic_lh;
     }
 
-    // The verse marker: a gold roundel with the ayah's number, at the end of
-    // the verse's last line — the left-hand edge in a right-to-left text.
+    // The verse marker: a roundel with the ayah's number at the end of the
+    // verse's last line — the left-hand edge in a right-to-left text. The
+    // Western number sits centred above the Arabic-Indic one, both on the
+    // disc in the marker ink: the owner's third pass (2026-12-17) had the
+    // side-by-side pair spilling off the 48 px disc — "40 ... touching the
+    // outside" of the circle, and the Arabic-Indic numeral landing on the
+    // dark page, unreadable. Stacked on a bigger disc both read clearly.
     if (block.ayah != nullptr)
     {
         const float last_baseline = baseline - arabic_lh;
-        const float marker_x = layout_.column_left - 34.0f;
+        const float marker_x = layout_.column_left - 40.0f;
         const float marker_y = last_baseline - settings_.arabic_size * 0.30f;
-        list.circle(marker_x, marker_y, 24.0f, palette_.accent);
-        list.ring(marker_x, marker_y, 25.6f, 1.4f, palette_.accent_soft);
-        // Western and Arabic-Indic side by side, centred as a pair on the
-        // roundel; both draw larger at the owner's second ask (2026-12-16:
-        // "the arabic number next to the verse number is still small — here
-        // increase both"), sharing one baseline.
+        list.circle(marker_x, marker_y, 36.0f, palette_.accent);
+        list.ring(marker_x, marker_y, 37.6f, 1.4f, palette_.accent_soft);
         const std::string marker_west = to_text(block.ayah->aya);
         const std::string marker_arab = arabic_num(block.ayah->aya);
-        const float marker_west_width = fonts_->semibold.measure(marker_west, 20.0f);
-        const float marker_arab_width = fonts_->semibold.measure(marker_arab, 28.0f);
-        const float pair_left = marker_x - (marker_west_width + 5.0f + marker_arab_width) * 0.5f;
-        hui::ui::text(list, fonts_->semibold, marker_west, pair_left, marker_y + 7.0f, 20.0f,
-                      palette_.marker_text);
-        hui::ui::text(list, fonts_->semibold, marker_arab, pair_left + marker_west_width + 5.0f,
-                      marker_y + 7.0f, 28.0f, palette_.marker_text);
+        const float west_w = fonts_->semibold.measure(marker_west, 26.0f);
+        const float arab_w = fonts_->semibold.measure(marker_arab, 38.0f);
+        hui::ui::text(list, fonts_->semibold, marker_west, marker_x - west_w * 0.5f,
+                      marker_y - 8.0f, 26.0f, palette_.marker_text);
+        hui::ui::text(list, fonts_->semibold, marker_arab, marker_x - arab_w * 0.5f,
+                      marker_y + 26.0f, 38.0f, palette_.marker_text);
     }
 
     if (!block.translation_lines.empty())

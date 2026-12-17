@@ -10,6 +10,7 @@
 #include "app/reading.hpp"
 #include "app/recitation.hpp"
 #include "app/sync_pack.hpp"
+#include "app/themes.hpp"
 #include "app/updater.hpp"
 #include "app/uthmani_text.hpp"
 #include "audio/cues.hpp"
@@ -80,6 +81,8 @@ class App
         kSettings,
         kReciters,
         kLanguages,
+        kThemes,
+        kThemeCustom,
     };
 
     // ---- navigation ----
@@ -95,7 +98,23 @@ class App
     void leave_reading();
     void show_search();
     void close_search();
-    void toggle_theme();
+    // The theme picker (owner 2026-12-17: "a bunch of different themes"):
+    // the presets in one list, Cross on one paints the whole app at once;
+    // the Custom row opens the colour editor, where the d-pad's left/right
+    // walks curated swatches and every step repaints live.
+    void show_themes();
+    void show_theme_custom();
+    // The quick-menu route: the theme list as a right-edge drawer over the
+    // LIVE Mushaf, the way the reciter and language pickers keep the Quran
+    // view behind them. Walking the list paints each theme on the real view
+    // as it goes; Cross keeps, Circle puts back the theme the sheet opened
+    // with.
+    void open_theme_sheet(hui::ui::Feedback &feedback);
+    void close_theme_sheet(hui::ui::Feedback &feedback);
+    void select_theme(const std::string &id);
+    void cycle_custom_color(int dir);
+    std::string current_theme_name() const;
+    int selected_theme_row() const;
     // The quick-settings sheet over the reading screen (Options): a list of
     // live rows whose every change persists and applies at once, while the
     // recitation keeps playing behind it. The sheet itself only wants the
@@ -147,13 +166,17 @@ class App
     void rebuild_quick();
     void rebuild_reciters();
     void rebuild_languages();
+    void rebuild_themes();
+    void rebuild_theme_custom();
+    // The preview card: a slice of the Mushaf painted in `pal` — real content,
+    // real shaping — so a theme or a swatch step shows on the thing itself.
+    void draw_theme_preview(hui::ui::Canvas &canvas, const ReadingPalette &pal);
     void style_list(hui::ui::ListView &list, float row_height, float title_size);
 
     // ---- preferences ----
     void load_settings();
     void persist_settings();
     void apply_settings();
-    static hui::ui::Theme pick_theme(bool dark);
     static const char *arabic_size_label(float size);
     static const char *translation_size_label(float size);
     void cycle_arabic_size();
@@ -308,6 +331,9 @@ class App
     hui::ui::ListView settings_;
     hui::ui::ListView reciters_;
     hui::ui::ListView languages_;
+    // The theme picker and its colour editor (owner 2026-12-17).
+    hui::ui::ListView themes_;
+    hui::ui::ListView theme_custom_;
     // The quick-settings menu: a right-edge sheet over the Mushaf carrying
     // the reader's live choices (text sizes, translation, theme, repeat,
     // reduced motion). Opened with Options on the reading screen; Options
@@ -320,13 +346,20 @@ class App
     // never overlap.
     hui::ui::Sheet reciter_sheet_;
     hui::ui::Sheet lang_sheet_;
+    hui::ui::Sheet theme_sheet_;
     enum class PendingPicker : std::uint8_t
     {
         kNone,
         kReciters,
-        kLanguages
+        kLanguages,
+        kThemes
     };
     PendingPicker pending_picker_ = PendingPicker::kNone;
+    // The theme the sheet opened with: Circle at the end puts it back. And
+    // the custom editor queued behind the sheet's close animation, so the
+    // two drawers never overlap.
+    std::string theme_sheet_return_id_ = "night";
+    bool theme_custom_pending_ = false;
     hui::gfx::DrawList list_;
 
     Screen screen_ = Screen::kHome;
@@ -338,6 +371,15 @@ class App
     ReadingPalette palette_ = dark_reading_palette();
     ReadingSettings reading_settings_;
     hui::ui::Theme theme_ = hui::ui::default_theme();
+    // The chosen appearance: a preset id ("night", "sepia", …) or "custom".
+    // The custom theme's four paints live beside it; the per-slot swatch
+    // indices remember where each row stands in its list, and the timer
+    // paces the held left/right repeat in the editor.
+    std::string theme_id_ = "night";
+    CustomTheme custom_theme_;
+    int custom_slot_ = 0;
+    int custom_slot_idx_[4] = {0, 0, 0, 0};
+    float theme_color_timer_ = 0.22f;
     // The restart prompt, shown once when an update lands: its button exits
     // so the new build runs on the next launch. about_version_ is the running
     // build's contentVersion, shown in the About row instead of a fixed one.

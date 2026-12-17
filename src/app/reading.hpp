@@ -141,11 +141,11 @@ class ReadingView
         // The column runs to the left safe margin: the left third of the TV
         // sat empty beside the verses (owner's ask, 2026-12-14), and the
         // right edge stops before the button legend at x 1664.
-        float column_left = 96.0f;
+        float column_left = 124.0f;
         float column_right = 1620.0f;
         float body_top = 216.0f;
         float body_bottom = 1006.0f;
-        float marker_space = 60.0f;
+        float marker_space = 88.0f;
         float ayah_gap = 42.0f;
         float translation_gap = 18.0f;
         float bismillah_extra = 34.0f;

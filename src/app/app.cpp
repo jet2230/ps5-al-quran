@@ -77,6 +77,16 @@ int tag_of(const hui::ui::ListItem &item)
     return item.tag;
 }
 
+// One custom-theme colour from the store: the hex when it parses, the
+// default when it does not (a fresh install, or a hand-edited database).
+hui::gfx::Color stored_color(const UserStore &store, const char *key, hui::gfx::Color fallback)
+{
+    std::uint32_t hex = 0;
+    if (!hex_from_text(store.get_setting(key, ""), &hex))
+        return fallback;
+    return hui::gfx::Color::rgb(hex);
+}
+
 // Where the language registry lives: an asset of this repo's langpacks
 // release. The dev override file (same idea as the updater's) redirects the
 // whole check at a LAN rig for testing.
@@ -293,6 +303,11 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     style_list(reciters_, 84.0f, 27.0f);
     style_list(languages_, 72.0f, 23.0f);
     style_list(quick_list_, 72.0f, 23.0f);
+    // The theme picker and its colour editor: the same house list. The
+    // picker carries eight rows (seven presets + Custom), so its rows sit a
+    // touch tighter to fit the 700px bounds without scrolling.
+    style_list(themes_, 80.0f, 27.0f);
+    style_list(theme_custom_, 84.0f, 27.0f);
     surahs_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
     juz_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
     bookmarks_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
@@ -322,12 +337,12 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     };
     quick_list_.set_bounds(quick_sheet_.content_rect());
 
-    // The two picker sheets: the same right-edge drawer as the quick menu,
-    // opened from its Reciter/Language rows (or R3 on the Mushaf). Their
-    // lists rest in the sheet's content rect while a sheet is open and are
-    // re-bounded to the full screen for the Settings route (see
-    // show_reciters/show_languages).
-    for (hui::ui::Sheet *sheet : {&reciter_sheet_, &lang_sheet_})
+    // The three picker sheets: the same right-edge drawer as the quick menu,
+    // opened from its Reciter/Language/Theme rows (or R3 on the Mushaf).
+    // Their lists rest in the sheet's content rect while a sheet is open and
+    // are re-bounded to the full screen for the Settings route (see
+    // show_reciters/show_languages/show_themes).
+    for (hui::ui::Sheet *sheet : {&reciter_sheet_, &lang_sheet_, &theme_sheet_})
     {
         sheet->style.theme = theme_;
         sheet->style.edge = hui::ui::SheetEdge::right;
@@ -358,6 +373,16 @@ bool App::init(const std::string &db_path, const std::string &store_path,
             {hui::ui::Button::circle, "Back"},
         };
         draw_button_hints(canvas, area, kHints, 3);
+    };
+    theme_sheet_.set_title("Theme");
+    theme_sheet_.content = [this](hui::ui::Canvas &canvas, const hui::gfx::Rect &area, float)
+    {
+        themes_.draw(canvas);
+        static const hui::ui::Hint kHints[] = {
+            {hui::ui::Button::cross, "Keep"},
+            {hui::ui::Button::circle, "Back"},
+        };
+        draw_button_hints(canvas, area, kHints, 2);
     };
 
     // The modals — restart prompt, update offer, pack-delete and
@@ -426,7 +451,18 @@ bool App::init(const std::string &db_path, const std::string &store_path,
 
 void App::load_settings()
 {
-    reading_settings_.dark = store_.get_setting("theme_dark", "1") != "0";
+    // The theme: the chosen preset, or the reader's own custom paint. The
+    // old dark/light switch migrates on first run of the theme picker.
+    theme_id_ = store_.get_setting("theme", "");
+    if (theme_id_.empty())
+        theme_id_ = store_.get_setting("theme_dark", "1") != "0" ? "night" : "day";
+    if (theme_id_ != "custom" && find_theme_preset(theme_id_) == nullptr)
+        theme_id_ = "night";
+    const CustomTheme fallback;
+    custom_theme_.page = stored_color(store_, "custom_page", fallback.page);
+    custom_theme_.text = stored_color(store_, "custom_text", fallback.text);
+    custom_theme_.translation = stored_color(store_, "custom_translation", fallback.translation);
+    custom_theme_.accent = stored_color(store_, "custom_accent", fallback.accent);
     reading_settings_.show_translation = store_.get_setting("show_translation", "1") != "0";
     const std::string arabic = store_.get_setting("arabic_size", "");
     reading_settings_.arabic_size =
@@ -453,7 +489,11 @@ void App::load_settings()
 
 void App::persist_settings()
 {
-    store_.set_setting("theme_dark", reading_settings_.dark ? "1" : "0");
+    store_.set_setting("theme", theme_id_);
+    store_.set_setting("custom_page", hex_to_text(color_to_hex(custom_theme_.page)));
+    store_.set_setting("custom_text", hex_to_text(color_to_hex(custom_theme_.text)));
+    store_.set_setting("custom_translation", hex_to_text(color_to_hex(custom_theme_.translation)));
+    store_.set_setting("custom_accent", hex_to_text(color_to_hex(custom_theme_.accent)));
     store_.set_setting("show_translation", reading_settings_.show_translation ? "1" : "0");
     store_.set_setting("arabic_size", std::to_string(reading_settings_.arabic_size));
     store_.set_setting("translation_size", std::to_string(reading_settings_.translation_size));
@@ -466,13 +506,24 @@ void App::persist_settings()
 
 void App::apply_settings()
 {
-    palette_ = reading_settings_.dark ? dark_reading_palette() : light_reading_palette();
-    theme_ = pick_theme(reading_settings_.dark);
+    // The chosen appearance: a preset, or the reader's own custom paint.
+    // Both the Mushaf's palette and every kit surface follow it in one step.
+    ThemeDef def;
+    if (theme_id_ == "custom")
+        def = custom_theme_def(custom_theme_);
+    else
+    {
+        const ThemeDef *preset = find_theme_preset(theme_id_);
+        def = preset != nullptr ? *preset : theme_presets()[0];
+    }
+    palette_ = def.palette;
+    theme_ = build_kit_theme(def);
+    reading_settings_.dark = palette_.dark;
     reading_.set_palette(palette_);
     reading_.set_settings(reading_settings_);
     reading_.set_reciter_label(current_reciter_label());
-    for (hui::ui::ListView *list :
-         {&home_, &surahs_, &juz_, &bookmarks_, &settings_, &reciters_, &languages_, &quick_list_})
+    for (hui::ui::ListView *list : {&home_, &surahs_, &juz_, &bookmarks_, &settings_, &reciters_,
+                                    &languages_, &quick_list_, &themes_, &theme_custom_})
         list->style.theme = theme_;
     quick_sheet_.style.theme = theme_;
     reciter_sheet_.style.theme = theme_;
@@ -492,81 +543,6 @@ void App::apply_settings()
     lang_delete_dialog_.style.theme = theme_;
     audio_delete_dialog_.style.theme = theme_;
     quick_sheet_.style.theme = theme_;
-}
-
-hui::ui::Theme App::pick_theme(bool dark)
-{
-    // The ProsperoStore look, in the Mushaf's own colours: one custom theme
-    // for every screen — a coal-navy page with ivory text and gold under an
-    // aurora sky by night, warm paper with deep gold by day — instead of one
-    // of the kit's built-in galleries. The store's signature is the theme
-    // itself (its farlight theme is data, not code), the glow highlight that
-    // glides between rows, and the aurora behind it; all three live here.
-    hui::ui::Theme t{};
-    if (dark)
-    {
-        t.id = "mushaf-dark";
-        t.name = "Mushaf Night";
-        t.family = "Al-Quran";
-        t.summary = "Charcoal-navy page, ivory text, gold accent under an aurora sky";
-        t.backdrop.mode = hui::gfx::BackdropMode::aurora;
-        t.backdrop.colors[0] = hui::gfx::Color::rgb(0x090c12);
-        t.backdrop.colors[1] = hui::gfx::Color::rgb(0x141a28);
-        t.backdrop.colors[2] = hui::gfx::Color::rgb(0x2a3140);
-        t.backdrop.colors[3] = hui::gfx::Color::rgb(0x8a7440, 0.55f);
-        t.page = hui::gfx::Color::rgb(0x10141c);
-        t.surface = hui::gfx::Color::rgb(0x1a2030);
-        t.surface_high = hui::gfx::Color::rgb(0x222a3c);
-        t.text = hui::gfx::Color::rgb(0xece4d2);
-        t.text_muted = hui::gfx::Color::rgb(0x9aa3b2);
-        t.primary = hui::gfx::Color::rgb(0xc9a44a);
-        t.on_primary = hui::gfx::Color::rgb(0x10141c);
-        t.secondary = hui::gfx::Color::rgb(0x222a3c);
-        t.on_secondary = t.text;
-        t.accent = t.primary;
-        t.outline = hui::gfx::Color::rgb(0x2a3140);
-        t.focus = t.primary;
-        t.shadow = hui::gfx::Color::rgb(0x000000, 0.35f);
-        t.light = hui::gfx::Color::rgb(0xece4d2, 0.10f);
-    }
-    else
-    {
-        t.id = "mushaf-light";
-        t.name = "Mushaf Day";
-        t.family = "Al-Quran";
-        t.summary = "Warm parchment, ink text, deep gold on grained paper";
-        t.backdrop.mode = hui::gfx::BackdropMode::paper;
-        t.backdrop.colors[0] = hui::gfx::Color::rgb(0xf3edde);
-        t.backdrop.colors[1] = hui::gfx::Color::rgb(0xe9e2cf);
-        t.backdrop.colors[2] = hui::gfx::Color::rgb(0xfbf7ec);
-        t.page = hui::gfx::Color::rgb(0xefe9da);
-        t.surface = hui::gfx::Color::rgb(0xf7f2e6);
-        t.surface_high = hui::gfx::Color::rgb(0xeae2cd);
-        t.text = hui::gfx::Color::rgb(0x2a2620);
-        t.text_muted = hui::gfx::Color::rgb(0x6d675c);
-        t.primary = hui::gfx::Color::rgb(0x8a6d1f);
-        t.on_primary = hui::gfx::Color::rgb(0xf7f2e6);
-        t.secondary = hui::gfx::Color::rgb(0xeae2cd);
-        t.on_secondary = t.text;
-        t.accent = t.primary;
-        t.outline = hui::gfx::Color::rgb(0xd8cfb8);
-        t.focus = t.primary;
-        t.shadow = hui::gfx::Color::rgb(0x2a2620, 0.14f);
-        t.light = hui::gfx::Color::rgb(0xffffff, 0.55f);
-    }
-    t.style = hui::ui::SurfaceStyle::soft;
-    t.radius = 12.0f;
-    t.radius_card = 20.0f;
-    t.border = 0.0f;
-    t.focus_width = 3.0f;
-    t.focus_gap = 5.0f;
-    t.heading = hui::ui::FontRole::display;
-    t.label = hui::ui::FontRole::semibold;
-    t.tracking = 1.5f;
-    t.omega = 16.0f;
-    t.damping = 1.0f;
-    t.dark = dark;
-    return t;
 }
 
 const char *App::arabic_size_label(float size)
@@ -834,14 +810,249 @@ void App::close_search()
     search_typing_ = false;
 }
 
-void App::toggle_theme()
+// ---- themes ----
+
+// The picker (owner 2026-12-17: "add a bunch of different themes"): the
+// presets in one list, each row previewed by its accent dot, the selected
+// one tinted and marked. Cross on a preset paints the whole app at once and
+// stays put so the mark is visible; Cross on the Custom row opens the
+// colour editor. Circle leaves back to wherever the picker was opened from
+// — Settings, or the Mushaf via the quick menu (picker_return_).
+void App::show_themes()
 {
-    reading_settings_.dark = !reading_settings_.dark;
+    picker_return_ = screen_;
+    screen_ = Screen::kThemes;
+    rebuild_themes();
+    themes_.set_bounds({kSafeMargin, 260.0f, 820.0f, 700.0f});
+    themes_.set_active(true);
+    themes_.set_focus(selected_theme_row());
+    themes_.enter();
+}
+
+// The row the picker opens on: the selected preset, or the Custom row.
+int App::selected_theme_row() const
+{
+    const std::vector<ThemeDef> &presets = theme_presets();
+    for (int i = 0; i < static_cast<int>(presets.size()); ++i)
+        if (theme_id_ == presets[i].id)
+            return i;
+    return static_cast<int>(presets.size());
+}
+
+std::string App::current_theme_name() const
+{
+    if (theme_id_ == "custom")
+        return "Custom";
+    const ThemeDef *def = find_theme_preset(theme_id_);
+    return def != nullptr ? def->name : theme_presets()[0].name;
+}
+
+void App::select_theme(const std::string &id)
+{
+    theme_id_ = id;
     persist_settings();
     apply_settings();
-    rebuild_home();
     rebuild_settings();
     rebuild_quick();
+    rebuild_themes();
+}
+
+void App::rebuild_themes()
+{
+    std::vector<hui::ui::ListItem> items;
+    const std::vector<ThemeDef> &presets = theme_presets();
+    for (int i = 0; i < static_cast<int>(presets.size()); ++i)
+    {
+        hui::ui::ListItem item;
+        item.title = presets[i].name;
+        item.subtitle = presets[i].summary;
+        // The leading dot previews the theme's accent; the selected row is
+        // tinted and marked, the way every other picker marks its choice.
+        item.swatch = presets[i].palette.accent;
+        item.chevron = true;
+        item.tag = i;
+        if (theme_id_ == presets[i].id)
+        {
+            item.value = "Selected";
+            item.tint = palette_.accent;
+        }
+        items.push_back(std::move(item));
+    }
+    hui::ui::ListItem custom;
+    custom.title = "Custom theme";
+    custom.subtitle = "Paint the app in your own colours";
+    custom.swatch = custom_theme_.accent;
+    custom.chevron = true;
+    custom.tag = -1;
+    if (theme_id_ == "custom")
+    {
+        custom.value = "Selected";
+        custom.tint = palette_.accent;
+    }
+    items.push_back(std::move(custom));
+    themes_.set_items(items);
+}
+
+// The colour editor: four rows — page, Quran text, translation, highlight —
+// each walking its curated swatches with the d-pad's left/right (or Cross).
+// Every step repaints the whole app live, preview card included, so the
+// reader sees what a colour does before leaving the screen.
+void App::show_theme_custom()
+{
+    screen_ = Screen::kThemeCustom;
+    rebuild_theme_custom();
+    theme_custom_.set_bounds({kSafeMargin, 260.0f, 820.0f, 560.0f});
+    theme_custom_.set_active(true);
+    theme_custom_.set_focus(std::clamp(custom_slot_, 0, 3));
+    theme_custom_.enter();
+}
+
+void App::rebuild_theme_custom()
+{
+    // One row per colour slot. The value is the swatch's name; the leading
+    // dot is the colour itself, so the row reads as a paint chip.
+    struct Slot
+    {
+        const char *title;
+        const char *subtitle;
+        hui::gfx::Color color;
+        const std::vector<Swatch> *swatches;
+    };
+    const Slot slots[4] = {
+        {"Page", "The colour behind everything", custom_theme_.page, &canvas_swatches()},
+        {"Quran text", "The Arabic, and the interface around it", custom_theme_.text,
+         &ink_swatches()},
+        {"Translation", "The line beneath the Arabic", custom_theme_.translation, &ink_swatches()},
+        {"Highlight", "The recited word, the markers and the rules", custom_theme_.accent,
+         &accent_swatches()},
+    };
+    std::vector<hui::ui::ListItem> items;
+    for (int i = 0; i < 4; ++i)
+    {
+        hui::ui::ListItem item;
+        item.title = slots[i].title;
+        item.subtitle = slots[i].subtitle;
+        item.swatch = slots[i].color;
+        item.tag = i;
+        const std::vector<Swatch> &swatches = *slots[i].swatches;
+        const int idx = std::clamp(custom_slot_idx_[i], 0, static_cast<int>(swatches.size()) - 1);
+        item.value = swatches[static_cast<std::size_t>(idx)].name;
+        items.push_back(std::move(item));
+    }
+    theme_custom_.set_items(items);
+}
+
+// One step of the focused slot's swatch walk. The first tweak makes the
+// custom theme the live one: the screen you are looking at repaints into
+// it as you walk — the preview IS the editor.
+void App::cycle_custom_color(int dir)
+{
+    const int slot = std::clamp(theme_custom_.focus(), 0, 3);
+    custom_slot_ = slot;
+    switch (slot)
+    {
+    case 0:
+    {
+        const std::vector<Swatch> &swatches = canvas_swatches();
+        int &idx = custom_slot_idx_[0];
+        idx = (idx + dir + static_cast<int>(swatches.size())) % static_cast<int>(swatches.size());
+        custom_theme_.page = hui::gfx::Color::rgb(swatches[static_cast<std::size_t>(idx)].hex);
+        break;
+    }
+    case 1:
+    {
+        const std::vector<Swatch> &swatches = ink_swatches();
+        int &idx = custom_slot_idx_[1];
+        idx = (idx + dir + static_cast<int>(swatches.size())) % static_cast<int>(swatches.size());
+        custom_theme_.text = hui::gfx::Color::rgb(swatches[static_cast<std::size_t>(idx)].hex);
+        break;
+    }
+    case 2:
+    {
+        const std::vector<Swatch> &swatches = ink_swatches();
+        int &idx = custom_slot_idx_[2];
+        idx = (idx + dir + static_cast<int>(swatches.size())) % static_cast<int>(swatches.size());
+        custom_theme_.translation =
+            hui::gfx::Color::rgb(swatches[static_cast<std::size_t>(idx)].hex);
+        break;
+    }
+    default:
+    {
+        const std::vector<Swatch> &swatches = accent_swatches();
+        int &idx = custom_slot_idx_[3];
+        idx = (idx + dir + static_cast<int>(swatches.size())) % static_cast<int>(swatches.size());
+        custom_theme_.accent = hui::gfx::Color::rgb(swatches[static_cast<std::size_t>(idx)].hex);
+        break;
+    }
+    }
+    theme_id_ = "custom";
+    persist_settings();
+    apply_settings();
+    rebuild_theme_custom();
+    rebuild_themes();
+    rebuild_settings();
+    rebuild_quick();
+}
+
+// The preview card: a slice of the Mushaf painted in `pal` — the surah's
+// heading, an ayah roundel, the Arabic, a highlighted verse and its
+// translation — real content, real shaping. The theme picker hands it the
+// colours of the row under the focus, so walking the list shows every theme
+// on real content before Cross applies it; the colour editor hands it the
+// live custom palette, so every swatch step shows on the thing itself.
+void App::draw_theme_preview(hui::ui::Canvas &canvas, const ReadingPalette &pal)
+{
+    const hui::gfx::Rect card{1010.0f, 250.0f, 780.0f, 620.0f};
+    canvas.list.shadow(card, 24.0f, 18.0f, theme_.shadow);
+    canvas.list.bordered_rect(card, 24.0f, pal.page, 2.0f, pal.rule);
+
+    // The heading: which surah the slice is taken from, in this theme's inks.
+    const SurahInfo *surah = db_.surah(1);
+    if (surah != nullptr)
+    {
+        hui::ui::text(canvas.list, fonts_->semibold, surah->name_en.c_str(), card.cx(),
+                      card.y + 84.0f, 30.0f, pal.text, hui::gfx::Align::center);
+        hui::ui::text(canvas.list, fonts_->regular,
+                      (surah->name_translit + " · " + surah->type).c_str(), card.cx(),
+                      card.y + 120.0f, 20.0f, pal.text_muted, hui::gfx::Align::center);
+    }
+
+    // The roundel: the accent disc with the verse number in its ink.
+    const float roundel_cy = card.y + 186.0f;
+    canvas.list.circle(card.cx(), roundel_cy, 24.0f, pal.accent);
+    hui::ui::text(canvas.list, fonts_->mono, "1", card.cx(), roundel_cy + 8.0f, 24.0f,
+                  pal.marker_text, hui::gfx::Align::center);
+
+    const AyahInfo *first = db_.ayah(1, 1);
+    const AyahInfo *second = db_.ayah(1, 2);
+    if (first == nullptr || second == nullptr)
+        return;
+
+    // One Arabic line, fitted to the card: measured at the display size and
+    // scaled down when the verse is wider than the page allows.
+    auto arabic_line =
+        [&](const std::string &value, float baseline, float size, hui::gfx::Color color)
+    {
+        const float avail = card.w - 120.0f;
+        const float width = fonts_->regular.measure(value, size);
+        if (width > avail && width > 0.0f)
+            size *= avail / width;
+        hui::ui::text(canvas.list, fonts_->regular, value, card.cx(), baseline, size, color,
+                      hui::gfx::Align::center);
+    };
+    arabic_line(first->arabic, card.y + 268.0f, 38.0f, pal.arabic);
+    // The highlighted verse: the accent wash under the accent ink, the way
+    // the recitation lights the current verse.
+    canvas.list.rounded_rect({card.x + 50.0f, card.y + 296.0f, card.w - 100.0f, 88.0f}, 16.0f,
+                             pal.accent_soft);
+    arabic_line(second->arabic, card.y + 354.0f, 38.0f, pal.accent);
+    hui::ui::paragraph(canvas.list, fonts_->regular, second->translation, card.cx(),
+                       card.y + 440.0f, 20.0f, card.w - 150.0f, 28.0f, pal.translation, 3,
+                       hui::gfx::Align::center);
+    // The footer: the page the slice stands on, the way the reader's foot
+    // strip names the page — a theme's feel includes that furniture.
+    hui::ui::text(canvas.list, fonts_->mono, to_text(second->page), card.cx(), card.y + 580.0f,
+                  20.0f, pal.text_muted, hui::gfx::Align::center);
 }
 
 // ---- list contents ----
@@ -1016,8 +1227,7 @@ void App::rebuild_settings()
         item.tag = tag;
         return item;
     };
-    items.push_back(row("Theme", "The appearance of every screen",
-                        reading_settings_.dark ? "Dark" : "Light", 0));
+    items.push_back(row("Theme", "The appearance of every screen", current_theme_name(), 0));
     items.push_back(row("Translation", "The translation beneath each verse",
                         reading_settings_.show_translation ? "On" : "Off", 1));
     items.push_back(row("Translation language", "Choose one; its pack downloads on selection",
@@ -1066,8 +1276,7 @@ void App::rebuild_quick()
                         translation_size_label(reading_settings_.translation_size), 1));
     items.push_back(row("Translation", "The translation beneath each verse",
                         reading_settings_.show_translation ? "On" : "Off", 2));
-    items.push_back(row("Theme", "The appearance of every screen",
-                        reading_settings_.dark ? "Dark" : "Light", 3));
+    items.push_back(row("Theme", "The appearance of every screen", current_theme_name(), 3));
     hui::ui::ListItem repeat =
         row("Repeat", "Where the recitation goes when a verse ends", "Off", 4);
     if (recitation_ != nullptr)
@@ -1138,8 +1347,11 @@ void App::apply_quick_row(hui::ui::Event event, hui::ui::Feedback &feedback)
         feedback.play(hui::audio::Cue::toggle);
         break;
     case 3:
-        toggle_theme();
-        feedback.play(hui::audio::Cue::toggle);
+        // The theme sheet opens over the LIVE Mushaf once the quick menu has
+        // slid out, the way the reciter and language rows do.
+        close_quick_menu(feedback);
+        pending_picker_ = PendingPicker::kThemes;
+        feedback.play(hui::audio::Cue::open);
         break;
     case 4:
         if (recitation_ != nullptr)
@@ -1413,6 +1625,29 @@ void App::close_reciter_sheet(hui::ui::Feedback &feedback)
 {
     reciter_sheet_.close(feedback);
     reciters_.set_active(false);
+}
+
+// The theme sheet: the same right-edge drawer over the LIVE Mushaf. Walking
+// the list paints the theme under the focus on the real view as it goes
+// (the reading screen's input branch calls select_theme), so the reader sees
+// every appearance on the actual Quran page before keeping it; Circle puts
+// the opening theme back. The Custom row hands over to the colour editor
+// once the sheet has finished closing.
+void App::open_theme_sheet(hui::ui::Feedback &feedback)
+{
+    theme_sheet_return_id_ = theme_id_;
+    rebuild_themes();
+    themes_.set_bounds(theme_sheet_.content_rect());
+    themes_.set_active(true);
+    themes_.set_focus(selected_theme_row());
+    themes_.enter();
+    theme_sheet_.open(feedback);
+}
+
+void App::close_theme_sheet(hui::ui::Feedback &feedback)
+{
+    theme_sheet_.close(feedback);
+    themes_.set_active(false);
 }
 
 void App::open_lang_sheet(hui::ui::Feedback &feedback)
@@ -2410,6 +2645,8 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         reciter_sheet_.update(dt);
     if (lang_sheet_.visible())
         lang_sheet_.update(dt);
+    if (theme_sheet_.visible())
+        theme_sheet_.update(dt);
     poll_lang_job();
     // The languages screen's download bar follows the worker's byte counters;
     // update() eases the fill toward the target every frame.
@@ -2577,8 +2814,8 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             switch (tag_of(settings_.item(settings_.focus())))
             {
             case 0:
-                toggle_theme();
-                feedback.play(hui::audio::Cue::toggle);
+                show_themes();
+                feedback.play(hui::audio::Cue::open);
                 break;
             case 1:
                 reading_settings_.show_translation = !reading_settings_.show_translation;
@@ -2819,6 +3056,80 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             recitation_->update(dt);
         break;
     }
+    case Screen::kThemes:
+    {
+        const hui::ui::Event event = themes_.handle(input, feedback);
+        if (event == hui::ui::Event::activated)
+        {
+            const int tag = tag_of(themes_.item(themes_.focus()));
+            if (tag < 0)
+            {
+                // The Custom row: the colour editor.
+                show_theme_custom();
+                feedback.play(hui::audio::Cue::open);
+            }
+            else
+            {
+                select_theme(theme_presets()[static_cast<std::size_t>(tag)].id);
+                feedback.play(hui::audio::Cue::toggle);
+            }
+        }
+        else if (event == hui::ui::Event::cancelled)
+            leave_picker(feedback);
+        themes_.update(dt);
+        // The recitation keeps playing behind the picker.
+        if (recitation_ != nullptr)
+            recitation_->update(dt);
+        break;
+    }
+    case Screen::kThemeCustom:
+    {
+        // Left/Right walks the focused row's swatches; holding keeps
+        // walking. Cross does the same on the focused row, so one button
+        // can paint the whole app.
+        int dir = 0;
+        if (input.is_pressed(Action::left))
+            dir = -1;
+        else if (input.is_pressed(Action::right))
+            dir = 1;
+        else if (input.is_held(Action::left) || input.is_held(Action::right))
+        {
+            theme_color_timer_ -= dt;
+            if (theme_color_timer_ <= 0.0f)
+            {
+                dir = input.is_held(Action::left) ? -1 : 1;
+                theme_color_timer_ = 0.14f;
+            }
+        }
+        else
+            theme_color_timer_ = 0.22f;
+        if (dir != 0)
+        {
+            cycle_custom_color(dir);
+            feedback.play(hui::audio::Cue::slider);
+        }
+        const hui::ui::Event event = theme_custom_.handle(input, feedback);
+        if (event == hui::ui::Event::activated)
+        {
+            cycle_custom_color(1);
+            feedback.play(hui::audio::Cue::slider);
+        }
+        else if (event == hui::ui::Event::cancelled)
+        {
+            // Back to the theme list: the Custom row now carries its own
+            // colours — and, if it was tweaked, the Selected mark.
+            custom_slot_ = std::clamp(theme_custom_.focus(), 0, 3);
+            screen_ = Screen::kThemes;
+            rebuild_themes();
+            themes_.set_active(true);
+            themes_.set_focus(selected_theme_row());
+            feedback.play(hui::audio::Cue::back);
+        }
+        theme_custom_.update(dt);
+        if (recitation_ != nullptr)
+            recitation_->update(dt);
+        break;
+    }
     case Screen::kReading:
     {
         // The quick menu (Options) floats over the Mushaf and takes every
@@ -2841,23 +3152,33 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         {
             if (pending_picker_ == PendingPicker::kReciters)
                 open_reciter_sheet(feedback);
-            else
+            else if (pending_picker_ == PendingPicker::kLanguages)
                 open_lang_sheet(feedback);
+            else
+                open_theme_sheet(feedback);
             pending_picker_ = PendingPicker::kNone;
+        }
+        // The custom editor queued behind the theme sheet: once the drawer
+        // has finished closing, the two never overlap.
+        if (theme_custom_pending_ && !theme_sheet_.visible())
+        {
+            theme_custom_pending_ = false;
+            show_theme_custom();
         }
         // An open picker sheet takes every input the way the quick menu
         // does: Circle (or a pick that lands) closes it back to the Mushaf,
         // everything else goes to the list inside.
-        if (reciter_sheet_.is_open() || lang_sheet_.is_open())
+        if (reciter_sheet_.is_open() || lang_sheet_.is_open() || theme_sheet_.is_open())
         {
             const bool reciter = reciter_sheet_.is_open();
-            hui::ui::Sheet &sheet = reciter ? reciter_sheet_ : lang_sheet_;
-            hui::ui::ListView &list = reciter ? reciters_ : languages_;
+            const bool theme = theme_sheet_.is_open();
+            hui::ui::Sheet &sheet = reciter ? reciter_sheet_ : (theme ? theme_sheet_ : lang_sheet_);
+            hui::ui::ListView &list = reciter ? reciters_ : (theme ? themes_ : languages_);
             // The language sheet carries the standalone screen's quick
             // filter (owner 2026-12-16): the touchpad click toggles the
             // on-screen keyboard, the letters narrow the list live, and
             // Circle closes the filter first and the sheet second.
-            if (!reciter && input.is_pressed(Action::touch))
+            if (!reciter && !theme && input.is_pressed(Action::touch))
             {
                 const int keep = lang_search_active_ ? tag_of(list.item(list.focus())) : -1;
                 lang_search_active_ = !lang_search_active_;
@@ -2913,7 +3234,7 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             }
             // Circle at the pack level steps back out to the language list —
             // the sheet stays open; its own cancel would close it.
-            if (!reciter && lang_level_ == 1 && !lang_search_active_ &&
+            if (!reciter && !theme && lang_level_ == 1 && !lang_search_active_ &&
                 event == hui::ui::Event::none && input.is_pressed(Action::back))
             {
                 leave_language_level();
@@ -2934,7 +3255,7 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             // Square on the language sheet offers to delete the focused
             // pack, the same route the standalone screen takes; the confirm
             // dialog (modal in the frame loop) guards the removal.
-            if (!reciter && !lang_search_active_ && event == hui::ui::Event::none &&
+            if (!reciter && !theme && !lang_search_active_ && event == hui::ui::Event::none &&
                 input.is_pressed(Action::west))
             {
                 const int tag = tag_of(list.item(list.focus()));
@@ -2958,6 +3279,16 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                 if (tag >= 0)
                     offer_reciter_audio_delete(static_cast<std::size_t>(tag), feedback);
             }
+            // The theme sheet paints live: every step applies the theme under
+            // the focus, so the Mushaf behind the drawer shows each appearance
+            // on the real Quran view before the reader keeps it (owner
+            // 2026-12-17: "the actual live quran view is kept").
+            if (theme && event == hui::ui::Event::moved)
+            {
+                const int tag = tag_of(list.item(list.focus()));
+                if (tag >= 0)
+                    select_theme(theme_presets()[static_cast<std::size_t>(tag)].id);
+            }
             // The sheet closed itself on back (or the list refused one):
             // the list stops owning the focus.
             if ((sheet_event == hui::ui::Event::cancelled || event == hui::ui::Event::cancelled) &&
@@ -2965,6 +3296,14 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             {
                 if (reciter)
                     reciters_.set_active(false);
+                else if (theme)
+                {
+                    // Circle is the cancel: the walk painted the theme the
+                    // reader stopped on — put back the one the sheet opened
+                    // with, the way the reciter sheet keeps its pick.
+                    select_theme(theme_sheet_return_id_);
+                    themes_.set_active(false);
+                }
                 else
                     languages_.set_active(false);
             }
@@ -2976,6 +3315,21 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                     select_reciter(static_cast<std::size_t>(index >= 0 ? index : 0));
                     feedback.play(hui::audio::Cue::open);
                     close_reciter_sheet(feedback);
+                }
+                else if (theme)
+                {
+                    const int tag = tag_of(list.item(list.focus()));
+                    if (tag < 0)
+                    {
+                        // The Custom row: the colour editor takes over once
+                        // the drawer has finished closing.
+                        close_theme_sheet(feedback);
+                        theme_custom_pending_ = true;
+                    }
+                    else
+                        // A preset row: the walk already applied it — keep.
+                        close_theme_sheet(feedback);
+                    feedback.play(hui::audio::Cue::open);
                 }
                 else
                 {
@@ -3343,6 +3697,46 @@ void App::draw(hui::ui::Canvas &canvas, float time)
             lang_search_kb_.draw(canvas);
         break;
     }
+    case Screen::kThemes:
+    {
+        hui::ui::text(list, fonts_->semibold, "Theme", kSafeMargin, 160.0f, 44.0f, palette_.text);
+        static const hui::ui::Hint kHints[] = {
+            {hui::ui::Button::cross, "Choose"},
+            {hui::ui::Button::circle, "Back"},
+        };
+        draw_button_hints(canvas, {0.0f, 175.0f, 1920.0f, 64.0f}, kHints, 2);
+        themes_.draw(canvas);
+        // The live preview on the right: a slice of the Mushaf in the colours
+        // of the row under the focus, so walking the list shows every theme
+        // on real Quran content before Cross applies it (owner 2026-12-17:
+        // "display it on the right side with the quran view ... rather come
+        // back out of the themes then viewing").
+        const int tag = tag_of(themes_.item(themes_.focus()));
+        if (tag >= 0)
+        {
+            const ThemeDef *def =
+                find_theme_preset(theme_presets()[static_cast<std::size_t>(tag)].id);
+            draw_theme_preview(canvas, def != nullptr ? def->palette : palette_);
+        }
+        else
+            draw_theme_preview(canvas, custom_reading_palette(custom_theme_));
+        break;
+    }
+    case Screen::kThemeCustom:
+    {
+        hui::ui::text(list, fonts_->semibold, "Custom theme", kSafeMargin, 160.0f, 44.0f,
+                      palette_.text);
+        hui::ui::text(list, fonts_->regular, "Left and right paint the focused row", kSafeMargin,
+                      210.0f, 22.0f, palette_.text_muted);
+        static const hui::ui::Hint kHints[] = {
+            {hui::ui::Button::cross, "Change"},
+            {hui::ui::Button::circle, "Back"},
+        };
+        draw_button_hints(canvas, {0.0f, 175.0f, 1920.0f, 64.0f}, kHints, 2);
+        theme_custom_.draw(canvas);
+        draw_theme_preview(canvas, palette_);
+        break;
+    }
     case Screen::kReading:
     {
         // The highlight's inputs: only while a verse's audio actually plays or
@@ -3457,6 +3851,8 @@ void App::draw(hui::ui::Canvas &canvas, float time)
         if (lang_search_active_)
             lang_search_kb_.draw(canvas);
     }
+    if (theme_sheet_.visible())
+        theme_sheet_.draw(canvas);
     if (restart_dialog_.visible())
         restart_dialog_.draw(canvas);
     if (update_dialog_.visible())
@@ -3477,6 +3873,19 @@ hui::gfx::BackdropSpec App::backdrop(float time) const
         spec.mode = palette_.backdrop;
         spec.colors[0] = palette_.backdrop_top;
         spec.colors[1] = palette_.backdrop_bottom;
+    }
+    // The backdrop quad IS the frame's base layer: nothing else clears the
+    // framebuffer on this platform (the renderer's only glClear belongs to
+    // the glass-capture pass), so a "none" mode would composite every frame
+    // on top of the last and leave the last one's glows, marks and text on
+    // screen as afterimages (owner 2026-12-17: High Contrast trailed a
+    // distorted band across the theme list). "None" therefore degrades to a
+    // solid fill of the page colour — the same look, repainted every frame.
+    if (spec.mode == hui::gfx::BackdropMode::none)
+    {
+        spec.mode = hui::gfx::BackdropMode::gradient;
+        spec.colors[0] = palette_.page;
+        spec.colors[1] = palette_.page;
     }
     spec.time = time;
     return spec;
