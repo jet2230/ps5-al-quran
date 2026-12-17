@@ -32,6 +32,7 @@ extern "C"
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -76,6 +77,64 @@ bool file_size(const std::string &path, long long *size)
 std::size_t write_callback(char *data, std::size_t size, std::size_t count, void *self)
 {
     return std::fwrite(data, size, count, static_cast<std::FILE *>(self));
+}
+
+// ---- offline bulk download (see RecitationPlayer::BulkState) ----
+
+// The cursor file's name inside a reciter's cache directory. Plain text, so
+// a pulled cache directory can be read by eye: "running <n>" while a job
+// flies (crash recovery), "paused <n>" / "failed <n>" when the reader
+// stopped it or the host gave out, "done" when the whole set is cached. <n>
+// counts verses considered, in the app's mushaf order.
+constexpr const char *kBulkStateFile = "/bulk.state";
+
+// Consecutive verse failures (fetch or rename) that retire a job: a dead
+// host or a full disk must not spin through 6236 verses, and the reader's
+// Square restarts from the cursor once the cause is gone.
+constexpr int kBulkFailureLimit = 5;
+
+void write_bulk_state(const std::string &cache_dir, const std::string &text)
+{
+    const std::string error = hui::save::write_atomic(cache_dir + kBulkStateFile, text);
+    if (!error.empty())
+        hui::sys::log("[recitation] bulk: state write failed: %s", error.c_str());
+}
+
+// Parses the cursor file's text. *cursor receives the verse index (or -1
+// for "done"). kNone when the text is absent or unreadable.
+RecitationPlayer::BulkCursorState parse_bulk_state(const std::string &text, int *cursor)
+{
+    *cursor = 0;
+    if (text == "done")
+    {
+        *cursor = -1;
+        return RecitationPlayer::BulkCursorState::kDone;
+    }
+    for (const char *kind : {"running ", "paused ", "failed "})
+    {
+        if (text.rfind(kind, 0) == 0)
+        {
+            *cursor = std::atoi(text.c_str() + std::char_traits<char>::length(kind));
+            if (kind[0] == 'r')
+                return RecitationPlayer::BulkCursorState::kRunning;
+            if (kind[0] == 'p')
+                return RecitationPlayer::BulkCursorState::kPaused;
+            return RecitationPlayer::BulkCursorState::kFailed;
+        }
+    }
+    return RecitationPlayer::BulkCursorState::kNone;
+}
+
+// Reads the cursor file into parse_bulk_state. False when no file (or an
+// unreadable one); the mirror in the player is filled from its result.
+bool read_bulk_state(const std::string &cache_dir, RecitationPlayer::BulkCursorState *state,
+                     int *cursor)
+{
+    std::string text;
+    if (!hui::save::read_file(cache_dir + kBulkStateFile, &text, 4096))
+        return false;
+    *state = parse_bulk_state(text, cursor);
+    return *state != RecitationPlayer::BulkCursorState::kNone;
 }
 
 } // namespace
@@ -146,8 +205,26 @@ bool RecitationPlayer::init(const std::string &cache_dir, const Reciter &reciter
     // Session 5 capture: the sandbox's time source is the one input the
     // verify re-check cannot be cross-checked from the PC.
     hui::sys::log("[recitation] init: app epoch=%lld", static_cast<long long>(::time(nullptr)));
+    // One scan of every reciter's cursor file seeds the rows' mirror: the
+    // picker shows "audio ready" / "download failed" / "paused" from it
+    // without touching the disk per frame, and the launch's crash-resume
+    // (queue_crashed_bulk_jobs) reads the same files a moment later.
+    {
+        std::lock_guard<std::mutex> lock(bulk_mutex_);
+        for (const Reciter &rec : reciters())
+        {
+            RecitationPlayer::BulkCursorState state = RecitationPlayer::BulkCursorState::kNone;
+            int cursor = 0;
+            if (read_bulk_state(cache_root_ + "/" + rec.id, &state, &cursor))
+                bulk_cursor_cache_[rec.id] = {state, cursor};
+        }
+    }
     download_thread_ = std::thread([this] { download_loop(); });
     decode_thread_ = std::thread([this] { decode_loop(); });
+    // The offline bulk download's seat: idle until the app queues a job
+    // (start_bulk), then a verse-by-verse fetch walk that never blocks the
+    // streaming threads above.
+    bulk_thread_ = std::thread([this] { bulk_loop(); });
     return true;
 }
 
@@ -161,6 +238,11 @@ RecitationPlayer::~RecitationPlayer()
         download_thread_.join();
     if (decode_thread_.joinable())
         decode_thread_.join();
+    // The bulk worker parks at its next verse boundary once stop_ is up; a
+    // fetch already in flight runs to its timeout, exactly like the
+    // download thread's.
+    if (bulk_thread_.joinable())
+        bulk_thread_.join();
     if (mixer_ != nullptr)
         mixer_->swap_stream(0, nullptr);
     // Detached fetch cleanups must not still be inside curl when
@@ -210,12 +292,202 @@ bool RecitationPlayer::set_reciter(const Reciter &reciter, std::string *error)
         reciter_folder_ = reciter.folder;
         reciter_mirror_ = reciter.mirror;
     }
+    // Bulk jobs are per-reciter snapshots (their own folder, mirror and
+    // cache directory), so switching the streaming source never touches a
+    // queued or running download — it carries on for the reciter it was
+    // queued for, and the rows say which is which.
     frames_discarded_.fetch_add(ring_.available(), std::memory_order_relaxed);
     ring_.drain();
     frames_written_.store(0, std::memory_order_relaxed);
     frames_discarded_.store(0, std::memory_order_relaxed);
     hui::sys::log("[recitation] reciter -> %s (%s)", reciter.id, reciter.folder);
     return true;
+}
+
+std::string RecitationPlayer::reciter_cache_dir() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cache_dir_;
+}
+
+bool RecitationPlayer::start_bulk(const Reciter &reciter,
+                                  const std::vector<std::pair<int, int>> &verses,
+                                  std::string *error)
+{
+    if (verses.empty())
+    {
+        if (error != nullptr)
+            *error = "recitation: bulk queue is empty";
+        return false;
+    }
+    std::string bulk_dir;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        bulk_dir = cache_root_ + "/" + reciter.id;
+    }
+    if (!hui::save::ensure_directory(bulk_dir) && error != nullptr)
+    {
+        *error = "recitation: cannot create " + bulk_dir;
+        return false;
+    }
+    // Where the last job left off. "done" re-scans from zero (every cached
+    // verse is skipped in seconds); a stale cursor past the end of a shorter
+    // list clamps to zero rather than mistaking the list for finished.
+    int resume_from = 0;
+    RecitationPlayer::BulkCursorState file_state = RecitationPlayer::BulkCursorState::kNone;
+    if (read_bulk_state(bulk_dir, &file_state, &resume_from))
+    {
+        if (resume_from < 0 || resume_from > static_cast<int>(verses.size()))
+            resume_from = 0;
+    }
+    const std::uint64_t generation = bulk_generation_.fetch_add(1) + 1;
+    std::size_t queued = 0;
+    {
+        std::lock_guard<std::mutex> lock(bulk_mutex_);
+        if (bulk_active_.generation != 0 && bulk_active_.reciter_id == reciter.id)
+        {
+            if (error != nullptr)
+                *error = std::string("recitation: already downloading ") + reciter.id;
+            return false;
+        }
+        for (const BulkRequest &pending : bulk_queue_)
+        {
+            if (pending.reciter_id == reciter.id)
+            {
+                if (error != nullptr)
+                    *error = std::string("recitation: already queued ") + reciter.id;
+                return false;
+            }
+        }
+        // A delete for this reciter suppressed its cursor writes; a fresh
+        // job lifts the suppression.
+        bulk_wipe_pending_.erase(reciter.id);
+        bulk_queue_.push_back(BulkRequest{generation, reciter.id, resume_from, verses, bulk_dir,
+                                          reciter.folder, reciter.mirror});
+        queued = bulk_queue_.size();
+        bulk_cursor_cache_[reciter.id] = {file_state, resume_from};
+    }
+    hui::sys::log("[recitation] bulk: queued %s from verse %d (%zu job(s) in queue)", reciter.id,
+                  resume_from + 1, queued);
+    std::fflush(stdout);
+    return true;
+}
+
+void RecitationPlayer::cancel_bulk_for(const std::string &reciter_id)
+{
+    {
+        std::lock_guard<std::mutex> lock(bulk_mutex_);
+        if (bulk_active_.generation != 0 && bulk_active_.reciter_id == reciter_id)
+            bulk_cancel_token_.store(bulk_active_.generation);
+        bulk_queue_.erase(std::remove_if(bulk_queue_.begin(), bulk_queue_.end(),
+                                         [&reciter_id](const BulkRequest &pending)
+                                         { return pending.reciter_id == reciter_id; }),
+                          bulk_queue_.end());
+    }
+    hui::sys::log("[recitation] bulk: stopped all jobs for %s", reciter_id.c_str());
+    std::fflush(stdout);
+}
+
+bool RecitationPlayer::bulk_running_for(const std::string &reciter_id)
+{
+    std::lock_guard<std::mutex> lock(bulk_mutex_);
+    return bulk_active_.generation != 0 && bulk_active_.reciter_id == reciter_id;
+}
+
+int RecitationPlayer::bulk_queue_position(const std::string &reciter_id) const
+{
+    std::lock_guard<std::mutex> lock(bulk_mutex_);
+    for (std::size_t i = 0; i < bulk_queue_.size(); ++i)
+    {
+        if (bulk_queue_[i].reciter_id == reciter_id)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int RecitationPlayer::bulk_queued_count() const
+{
+    std::lock_guard<std::mutex> lock(bulk_mutex_);
+    return static_cast<int>(bulk_queue_.size());
+}
+
+RecitationPlayer::BulkCursorState RecitationPlayer::bulk_cursor_for(const std::string &reciter_id,
+                                                                    int *cursor) const
+{
+    std::lock_guard<std::mutex> lock(bulk_mutex_);
+    const auto it = bulk_cursor_cache_.find(reciter_id);
+    if (it == bulk_cursor_cache_.end())
+    {
+        *cursor = 0;
+        return BulkCursorState::kNone;
+    }
+    *cursor = it->second.second;
+    return it->second.first;
+}
+
+int RecitationPlayer::queue_crashed_bulk_jobs(const std::vector<std::pair<int, int>> &verses)
+{
+    int queued = 0;
+    for (const Reciter &rec : reciters())
+    {
+        int cursor = 0;
+        RecitationPlayer::BulkCursorState state = BulkCursorState::kNone;
+        // The disk is the truth at launch (the mirror was just seeded from
+        // it): only a job that died mid-flight re-queues on its own.
+        read_bulk_state(cache_root_ + "/" + rec.id, &state, &cursor);
+        if (state != BulkCursorState::kRunning || cursor <= 0)
+            continue;
+        std::string error;
+        if (start_bulk(rec, verses, &error))
+            ++queued;
+        else
+            hui::sys::log("[recitation] bulk: resume refused for %s: %s", rec.id, error.c_str());
+    }
+    return queued;
+}
+
+void RecitationPlayer::delete_reciter_audio(const std::string &reciter_id,
+                                            const std::vector<std::pair<int, int>> &verses)
+{
+    cancel_bulk_for(reciter_id);
+    {
+        std::lock_guard<std::mutex> lock(bulk_mutex_);
+        bulk_wipe_pending_.insert(reciter_id);
+        bulk_cursor_cache_.erase(reciter_id);
+    }
+    const std::string dir = cache_root_ + "/" + reciter_id;
+    std::remove((dir + "/bulk.state").c_str());
+    // The walk runs off the frame thread: thousands of removals is a second
+    // of syscalls, and the reader confirmed a delete and moved on. Every
+    // byte it touches is a copy — the player is never referenced. A job
+    // cancelled above can still land one in-flight verse before it parks;
+    // that file is a valid cached verse and the next job skips it.
+    std::thread(
+        [dir, verses]()
+        {
+            for (const auto &verse : verses)
+            {
+                const std::string path =
+                    dir + "/" + recitation_file_name(verse.first, verse.second);
+                std::remove(path.c_str());
+                std::remove((path + ".bulk").c_str());
+            }
+            hui::sys::log("[recitation] bulk: deleted cached audio under %s", dir.c_str());
+            std::fflush(stdout);
+        })
+        .detach();
+}
+
+void RecitationPlayer::write_bulk_cursor(const BulkRequest &request, const std::string &text)
+{
+    std::lock_guard<std::mutex> lock(bulk_mutex_);
+    if (bulk_wipe_pending_.count(request.reciter_id) != 0)
+        return; // the reader deleted this reciter's audio; no cursor to keep
+    write_bulk_state(request.cache_dir, text);
+    int cursor = 0;
+    const RecitationPlayer::BulkCursorState state = parse_bulk_state(text, &cursor);
+    if (state != RecitationPlayer::BulkCursorState::kNone)
+        bulk_cursor_cache_[request.reciter_id] = {state, cursor};
 }
 
 bool RecitationPlayer::cached(int surah, int ayah) const
@@ -487,9 +759,12 @@ int an_sockopt(void * /*clientp*/, curl_socket_t fd, curlsocktype purpose)
 // CURLE_OK on a complete transfer; error_buffer carries curl's detail for
 // the log. The TLS setup is the player-wide policy: the validity-window
 // override callback with the CA bundle riding along as user data (curl skips
-// CAINFO when verifypeer is off), IPv4-only, generous timeouts.
+// CAINFO when verifypeer is off), IPv4-only, generous timeouts. `verbose`
+// off skips the per-fetch fs probe and timing log — the bulk download makes
+// thousands of fetches and would drown app.log (and waste 256 KB of writes
+// per verse on the probe).
 CURLcode fetch_to_tmp(const std::string &url, const std::string &tmp, const std::string &ca_path,
-                      char *error_buffer)
+                      char *error_buffer, bool verbose = true)
 {
     CURL *handle = curl_easy_init();
     if (handle == nullptr)
@@ -498,6 +773,7 @@ CURLcode fetch_to_tmp(const std::string &url, const std::string &tmp, const std:
     // filesystem blocks curl inside the write callback, where
     // CURLOPT_TIMEOUT is not checked — the probe names that culprit instead
     // of leaving the slow-fetch mystery to log archaeology.
+    if (verbose)
     {
         const std::string probe_path = tmp + ".probe";
         if (std::FILE *probe = std::fopen(probe_path.c_str(), "wb"))
@@ -564,7 +840,7 @@ CURLcode fetch_to_tmp(const std::string &url, const std::string &tmp, const std:
     // Where the time went, by curl's own clocks. If these totals are small
     // while the download loop's fetch_seconds is large, the transfer was
     // blocked inside the write callback (filesystem), not on the network.
-    if (code == CURLE_OK)
+    if (verbose && code == CURLE_OK)
     {
         curl_off_t total = 0;
         curl_off_t ttfb = 0;
@@ -599,6 +875,145 @@ CURLcode fetch_to_tmp(const std::string &url, const std::string &tmp, const std:
 }
 
 } // namespace
+
+// The bulk worker's seat: idle until start_bulk queues a request, run it,
+// wait again. One thread for the player's lifetime, so two jobs never
+// overlap — the cancel token retires the running job at its next verse
+// boundary, and the frame thread never joins.
+void RecitationPlayer::bulk_loop()
+{
+    while (!stop_)
+    {
+        BulkRequest request;
+        bool have_request = false;
+        {
+            std::lock_guard<std::mutex> lock(bulk_mutex_);
+            if (!bulk_queue_.empty())
+            {
+                request = bulk_queue_.front();
+                bulk_queue_.pop_front();
+                bulk_active_ = request;
+                have_request = true;
+            }
+        }
+        if (have_request)
+        {
+            bulk_done_.store(request.resume_from);
+            bulk_total_.store(static_cast<int>(request.verses.size()));
+            bulk_state_.store(static_cast<std::uint8_t>(BulkState::kRunning));
+            hui::sys::log("[recitation] bulk: %s %s at verse %d of %zu",
+                          request.resume_from > 0 ? "resuming" : "starting",
+                          request.reciter_id.c_str(), request.resume_from + 1,
+                          request.verses.size());
+            std::fflush(stdout);
+            run_bulk(request);
+            {
+                std::lock_guard<std::mutex> lock(bulk_mutex_);
+                bulk_active_ = BulkRequest{};
+            }
+            continue;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
+// One bulk job: walk the queued verses from the cursor, fetch what is not
+// cached, publish through the same rename-retry policy as streaming. The
+// job retires (parking "paused <n>" in the cursor file) when the cancel
+// token names it or the player stops, and gives up after kBulkFailureLimit
+// consecutive verse failures, parking "failed <n>" — the rest of the queue
+// still runs. Everything it touches is its request's own copies: a reciter
+// switch mid-job can never redirect a single write.
+void RecitationPlayer::run_bulk(const BulkRequest &request)
+{
+    const int total = static_cast<int>(request.verses.size());
+    int failures = 0;
+    for (int i = request.resume_from; i < total; ++i)
+    {
+        if (stop_ || bulk_cancel_token_.load(std::memory_order_acquire) == request.generation)
+        {
+            write_bulk_cursor(request, "paused " + std::to_string(i));
+            bulk_state_.store(static_cast<std::uint8_t>(BulkState::kNone));
+            hui::sys::log("[recitation] bulk: paused at %d/%d (cursor %s)", i, total,
+                          request.cache_dir.c_str());
+            std::fflush(stdout);
+            return;
+        }
+        const int surah = request.verses[i].first;
+        const int ayah = request.verses[i].second;
+        const std::string path = request.cache_dir + "/" + recitation_file_name(surah, ayah);
+        long long size = 0;
+        if (file_size(path, &size) && size > 0)
+        {
+            // Streaming already fetched this verse (or an earlier job did):
+            // the cache is the queue's source of truth, not the cursor.
+            bulk_done_.store(i + 1);
+            failures = 0;
+            continue;
+        }
+        char error_buffer[CURL_ERROR_SIZE] = {0};
+        const std::string tmp = path + ".bulk"; // never the streaming path's ".part"
+        CURLcode code = fetch_to_tmp(recitation_url(surah, ayah, request.folder), tmp, ca_path_,
+                                     error_buffer, false);
+        if (code != CURLE_OK && !request.mirror.empty())
+        {
+            hui::sys::log("[recitation] bulk: primary failed for %03d%03d (%s); mirror", surah,
+                          ayah, error_buffer);
+            code = fetch_to_tmp(recitation_mirror_url(surah, ayah, request.mirror), tmp, ca_path_,
+                                error_buffer, false);
+        }
+        bool published = false;
+        if (code == CURLE_OK)
+        {
+            for (int attempt = 0; attempt < 3 && !published; ++attempt)
+            {
+                if (std::rename(tmp.c_str(), path.c_str()) == 0)
+                    published = true;
+                else
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            if (!published)
+                hui::sys::log("[recitation] bulk: rename failed for %03d%03d", surah, ayah);
+        }
+        if (code != CURLE_OK || !published)
+        {
+            if (!published)
+                std::remove(tmp.c_str());
+            hui::sys::log("[recitation] bulk: %03d%03d failed: %s", surah, ayah,
+                          code == CURLE_OK ? "rename gave up" : error_buffer);
+            if (++failures >= kBulkFailureLimit)
+            {
+                write_bulk_cursor(request, "failed " + std::to_string(i));
+                bulk_state_.store(static_cast<std::uint8_t>(BulkState::kFailed));
+                hui::sys::log("[recitation] bulk: giving up after %d consecutive failures",
+                              failures);
+                std::fflush(stdout);
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+            continue;
+        }
+        failures = 0;
+        bulk_done_.store(i + 1);
+        if (i % 250 == 0)
+        {
+            hui::sys::log("[recitation] bulk: %d/%d verses cached", i + 1, total);
+            std::fflush(stdout);
+        }
+        // The cursor file every 25 verses: a power cut loses at most that
+        // much re-walking, and the crash resume lands where the job was.
+        if (i % 25 == 0 || i + 1 == total)
+            write_bulk_cursor(request, "running " + std::to_string(i + 1));
+        // Gentle on the host: the fetch itself is the traffic; this keeps
+        // the walk from hammering a CDN that is also serving the reader.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    write_bulk_cursor(request, "done");
+    bulk_state_.store(static_cast<std::uint8_t>(BulkState::kDone));
+    hui::sys::log("[recitation] bulk: complete, %d verses cached under %s", total,
+                  request.cache_dir.c_str());
+    std::fflush(stdout);
+}
 
 void RecitationPlayer::download_loop()
 {

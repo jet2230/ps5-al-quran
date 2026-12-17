@@ -261,6 +261,21 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     // before the player streams anything new (owner request 2026-12-16).
     if (recitation_ != nullptr && !audio_keep_cache_)
         purge_recitation_cache();
+    // Bulk downloads that died mid-flight (power cut, title closed) resume
+    // on their own: the player re-queues every reciter whose cursor file
+    // says "running", the cached verses are skipped, and the rest continues
+    // in the background while the reader reads. A cancelled or failed job
+    // waits for Square — that decision belongs to the reader, not the
+    // launcher.
+    if (recitation_ != nullptr && audio_keep_cache_)
+    {
+        const int resumed = recitation_->queue_crashed_bulk_jobs(bulk_verses());
+        if (resumed > 0)
+        {
+            hui::sys::log("[alquran] offline audio download resumed for %d reciter(s)", resumed);
+            std::fflush(stdout);
+        }
+    }
     load_sync_pack(reciter->id);
 
     style_list(home_, 92.0f, 30.0f);
@@ -325,9 +340,11 @@ bool App::init(const std::string &db_path, const std::string &store_path,
         reciters_.draw(canvas);
         static const hui::ui::Hint kHints[] = {
             {hui::ui::Button::cross, "Select"},
+            {hui::ui::Button::square, "Download"},
+            {hui::ui::Button::triangle, "Delete audio"},
             {hui::ui::Button::circle, "Back"},
         };
-        draw_button_hints(canvas, area, kHints, 2);
+        draw_button_hints(canvas, area, kHints, 4);
     };
     lang_sheet_.set_title("Translation language");
     lang_sheet_.content = [this](hui::ui::Canvas &canvas, const hui::gfx::Rect &area, float)
@@ -343,10 +360,12 @@ bool App::init(const std::string &db_path, const std::string &store_path,
         draw_button_hints(canvas, area, kHints, 3);
     };
 
-    // The three modals — restart prompt, update offer, pack-delete confirm —
-    // get the same silent pad as every other surface: the kit rumbles on
-    // activation by default, and a confirm click should not buzz the pad.
-    for (hui::ui::Dialog *dialog : {&restart_dialog_, &update_dialog_, &lang_delete_dialog_})
+    // The modals — restart prompt, update offer, pack-delete and
+    // audio-delete confirms — get the same silent pad as every other
+    // surface: the kit rumbles on activation by default, and a confirm
+    // click should not buzz the pad.
+    for (hui::ui::Dialog *dialog :
+         {&restart_dialog_, &update_dialog_, &lang_delete_dialog_, &audio_delete_dialog_})
         dialog->style.sounds.rumble = 0.0f;
 
     // Search: the kit's standard form. The provider runs the Quran-wide
@@ -463,9 +482,15 @@ void App::apply_settings()
     lang_search_kb_.style.theme = theme_;
     lang_progress_.style.theme = theme_;
     lang_progress_.label = "Downloading";
+    // The offline-download bar: no label of its own on the Mushaf's foot
+    // strip (the badge line carries the numbers), just the fill.
+    audio_bulk_progress_.style.theme = theme_;
+    audio_bulk_progress_.style.placement = hui::ui::LabelPlacement::none;
+    audio_bulk_progress_.style.height = 8.0f;
     restart_dialog_.style.theme = theme_;
     update_dialog_.style.theme = theme_;
     lang_delete_dialog_.style.theme = theme_;
+    audio_delete_dialog_.style.theme = theme_;
     quick_sheet_.style.theme = theme_;
 }
 
@@ -1451,13 +1476,185 @@ void App::rebuild_reciters()
         hui::ui::ListItem item;
         item.title = rec.label;
         item.subtitle = "Streaming recitation";
-        item.value = rec.id == reciter_id_ ? "Selected" : std::string();
+        item.value = reciter_value_for(i);
         if (rec.id == reciter_id_)
             item.tint = palette_.accent;
         item.tag = static_cast<int>(i);
         items.push_back(std::move(item));
     }
     reciters_.set_items(items);
+}
+
+// Every row can carry a download state now — the queue spans reciters
+// (owner 2026-12-16) — so the value tells the focused reciter's story: the
+// live percent while its job runs, "queued" while it waits its turn, "audio
+// ready" when the whole set is cached, the retry offer when the worker gave
+// up, and "paused" when the reader stopped it mid-walk. The selected
+// reciter's row keeps its "Selected" mark on top of that.
+std::string App::reciter_value_for(std::size_t index) const
+{
+    const Reciter &rec = reciters()[index];
+    std::string value;
+    if (rec.id == reciter_id_)
+        value = "Selected";
+    if (recitation_ == nullptr)
+        return value;
+    if (recitation_->bulk_running_for(rec.id))
+    {
+        const int total = recitation_->bulk_total();
+        const int done = recitation_->bulk_done();
+        if (total > 0)
+            value += " · " + std::to_string(done * 100 / total) + "%";
+        return value;
+    }
+    if (recitation_->bulk_queue_position(rec.id) >= 0)
+    {
+        value += " · queued";
+        return value;
+    }
+    int cursor = 0;
+    switch (recitation_->bulk_cursor_for(rec.id, &cursor))
+    {
+    case RecitationPlayer::BulkCursorState::kDone:
+        value += " · audio ready";
+        break;
+    case RecitationPlayer::BulkCursorState::kFailed:
+        value += " · download failed";
+        break;
+    case RecitationPlayer::BulkCursorState::kPaused:
+        value += " · paused";
+        break;
+    case RecitationPlayer::BulkCursorState::kRunning:
+    case RecitationPlayer::BulkCursorState::kNone:
+        break;
+    }
+    return value;
+}
+
+// Every verse of the mushaf in order — the bulk download's queue. Built once
+// from the database (6236 verses) and stable across sessions, so the
+// player's persisted cursor keeps meaning the same verse.
+const std::vector<std::pair<int, int>> &App::bulk_verses()
+{
+    if (bulk_verses_.empty())
+    {
+        for (const SurahInfo &surah : db_.surahs())
+            for (int aya = 1; aya <= surah.ayah_count; ++aya)
+                bulk_verses_.emplace_back(surah.index, aya);
+    }
+    return bulk_verses_;
+}
+
+// Square on a reciter's row: queue that reciter's offline full-audio
+// download, or stop it — a running job parks at its next verse boundary
+// (cursor kept) and the rest of the queue carries on, a queued job leaves
+// the queue. The bulk worker lives in the player, so the Mushaf, the
+// streaming and the navigation keep running through the whole ~1 GB walk
+// (owner 2026-12-16).
+void App::toggle_bulk_download(std::size_t index, hui::ui::Feedback &feedback)
+{
+    if (recitation_ == nullptr || index >= reciters().size())
+    {
+        feedback.play(hui::audio::Cue::error);
+        return;
+    }
+    const Reciter &rec = reciters()[index];
+    if (recitation_->bulk_running_for(rec.id) || recitation_->bulk_queue_position(rec.id) >= 0)
+    {
+        recitation_->cancel_bulk_for(rec.id);
+        feedback.play(hui::audio::Cue::toggle);
+        return;
+    }
+    // An offline download only means anything when the cache survives the
+    // session: "clear at launch" would wipe the whole set at the next boot,
+    // so starting one keeps the cache from then on (logged and persisted).
+    if (!audio_keep_cache_)
+    {
+        audio_keep_cache_ = true;
+        persist_settings();
+        rebuild_settings();
+        hui::sys::log("[alquran] offline download started; 'Downloaded audio' now keeps the cache");
+    }
+    std::string error;
+    if (!recitation_->start_bulk(rec, bulk_verses(), &error))
+    {
+        hui::sys::log("[alquran] bulk download refused: %s", error.c_str());
+        feedback.play(hui::audio::Cue::error);
+        return;
+    }
+    feedback.play(hui::audio::Cue::launch);
+}
+
+// Triangle on a reciter's row: offer to delete that reciter's downloaded
+// audio — a partially walked job or a finished set alike (owner
+// 2026-12-16). Rows that never held an offline download refuse quietly,
+// the same route the language-pack delete takes; the confirm dialog is
+// modal (the frame loop handles it).
+void App::offer_reciter_audio_delete(std::size_t index, hui::ui::Feedback &feedback)
+{
+    if (recitation_ == nullptr || index >= reciters().size())
+        return;
+    const Reciter &rec = reciters()[index];
+    const bool has_job =
+        recitation_->bulk_running_for(rec.id) || recitation_->bulk_queue_position(rec.id) >= 0;
+    int cursor = 0;
+    const bool has_cache =
+        recitation_->bulk_cursor_for(rec.id, &cursor) != RecitationPlayer::BulkCursorState::kNone;
+    if (!has_job && !has_cache)
+        return; // nothing was ever downloaded for this reciter
+    audio_delete_index_ = index;
+    hui::ui::DialogContent content;
+    content.icon = hui::ui::StatusKind::warning;
+    content.title = "Delete downloaded audio?";
+    content.body = std::string(rec.label) +
+                   "'s downloaded audio will be removed from this console. It can be downloaded "
+                   "again any time.";
+    content.buttons = {{"Cancel", hui::ui::ButtonKind::secondary, false},
+                       {"Delete", hui::ui::ButtonKind::primary, true}};
+    content.default_button = 0;
+    audio_delete_dialog_.open(content, feedback);
+}
+
+void App::delete_reciter_audio(std::size_t index, hui::ui::Feedback &feedback)
+{
+    if (recitation_ == nullptr || index >= reciters().size())
+        return;
+    const Reciter &rec = reciters()[index];
+    // Stops the reciter's jobs, suppresses their cursor writes and walks
+    // the cache off the frame thread; the row goes quiet through poll_bulk.
+    recitation_->delete_reciter_audio(rec.id, bulk_verses());
+    hui::sys::log("[alquran] deleted offline audio for %s", rec.id);
+    std::fflush(stdout);
+    feedback.play(hui::audio::Cue::select);
+}
+
+// Feeds the offline-download bar and the reciter rows from the player's
+// bulk state — the frame-thread twin of poll_lang_job. Every row is edited
+// in place (the language picker's pattern), so focus, the selection tint
+// and the sheet's animation all survive the live percents; the cursor
+// states come from the player's mirror, so no row refresh touches the disk.
+void App::poll_bulk(float dt)
+{
+    if (recitation_ == nullptr)
+        return;
+    if (recitation_->bulk_state() == RecitationPlayer::BulkState::kRunning)
+    {
+        const int total = recitation_->bulk_total();
+        const int done = recitation_->bulk_done();
+        audio_bulk_progress_.set_value(
+            total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.0f);
+    }
+    audio_bulk_progress_.update(dt);
+    if (screen_ == Screen::kReciters || reciter_sheet_.is_open())
+    {
+        const auto &items = reciters_.items();
+        for (std::size_t i = 0; i < items.size(); ++i)
+        {
+            const std::string value = reciter_value_for(i);
+            if (items[i].value != value)
+                reciters_.item(static_cast<int>(i)).value = value;
+        }
+    }
 }
 
 // The row's value says what the reader would pay to select this entry:
@@ -1835,25 +2032,30 @@ void App::delete_language_pack(std::size_t index, hui::ui::Feedback &feedback)
     feedback.play(hui::audio::Cue::select);
 }
 
-// "Downloaded audio: clear at launch" — removes the active reciter's cached
-// verse files. The cache holds one subfolder per reciter with plain mp3
-// names and no index, so the walk goes verse by verse through the player's
-// own path builder; a missing file costs one stat and nothing else.
+// "Downloaded audio: clear at launch" — removes every recitation cache. The
+// active reciter's folder holds the streaming fragments too (they accumulate
+// with every play), so it is always wiped; the other reciters' offline sets
+// only exist when a bulk job touched them, and their cursor file is the
+// gate — walking all fifteen folders at every launch would cost a second of
+// stats for caches that usually aren't there. The player owns the wipe: it
+// stops the reciter's jobs, suppresses their cursor writes and walks the
+// files off the frame thread.
 void App::purge_recitation_cache()
 {
     if (recitation_ == nullptr)
         return;
-    std::size_t removed = 0;
-    for (const SurahInfo &surah : db_.surahs())
+    for (const Reciter &rec : reciters())
     {
-        for (int aya = 1; aya <= surah.ayah_count; ++aya)
+        if (rec.id != reciter_id_)
         {
-            const std::string path = recitation_->cached_path(surah.index, aya);
-            if (file_exists(path) && std::remove(path.c_str()) == 0)
-                ++removed;
+            int cursor = 0;
+            if (recitation_->bulk_cursor_for(rec.id, &cursor) ==
+                RecitationPlayer::BulkCursorState::kNone)
+                continue;
         }
+        recitation_->delete_reciter_audio(rec.id, bulk_verses());
     }
-    hui::sys::log("[alquran] cleared %zu cached verse audio files", removed);
+    hui::sys::log("[alquran] cleared the recitation caches");
     std::fflush(stdout);
 }
 
@@ -2184,6 +2386,19 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
     lang_delete_dialog_.update(dt);
 
+    // The reciter-audio delete confirm, opened by Triangle on the reciter
+    // list or sheet. Modal the same way: the list behind waits for the
+    // answer, and Delete stops the reciter's jobs before the walk.
+    if (audio_delete_dialog_.is_open())
+    {
+        const hui::ui::Event event = audio_delete_dialog_.handle(input, feedback);
+        audio_delete_dialog_.update(dt);
+        if (event == hui::ui::Event::activated && audio_delete_dialog_.choice() == 1)
+            delete_reciter_audio(audio_delete_index_, feedback);
+        return;
+    }
+    audio_delete_dialog_.update(dt);
+
     // The quick sheet keeps animating while a screen change carries it out
     // from under it (the Reciter and Language rows jump straight to their
     // pickers), and the language worker's outcomes land here: a pack load
@@ -2206,6 +2421,9 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                                            : 0.0f);
     }
     lang_progress_.update(dt);
+    // The offline audio download's bar and the picker's live percent ride
+    // the same frame thread (see poll_bulk).
+    poll_bulk(dt);
 
     switch (screen_)
     {
@@ -2443,6 +2661,25 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         }
         else if (event == hui::ui::Event::cancelled)
             leave_picker(feedback);
+        // Square toggles the focused reciter's offline download (owner
+        // 2026-12-16): queue the whole verse set in the background, or stop
+        // a running/queued job — the queue spans reciters, so every row
+        // takes it. Triangle offers to delete that reciter's downloaded
+        // audio; rows that never held one refuse quietly.
+        if (event == hui::ui::Event::none && input.is_pressed(Action::west))
+        {
+            const int tag = tag_of(reciters_.item(reciters_.focus()));
+            if (tag >= 0)
+                toggle_bulk_download(static_cast<std::size_t>(tag), feedback);
+            else
+                feedback.play(hui::audio::Cue::error);
+        }
+        if (event == hui::ui::Event::none && input.is_pressed(Action::north))
+        {
+            const int tag = tag_of(reciters_.item(reciters_.focus()));
+            if (tag >= 0)
+                offer_reciter_audio_delete(static_cast<std::size_t>(tag), feedback);
+        }
         reciters_.update(dt);
         // The recitation keeps playing behind the picker — and keeps
         // advancing across verses, which only RecitationPlayer::update
@@ -2703,6 +2940,23 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                 const int tag = tag_of(list.item(list.focus()));
                 if (tag >= 0)
                     offer_language_pack_delete(static_cast<std::size_t>(tag), feedback);
+            }
+            // Square on the reciter sheet toggles that reciter's offline
+            // download and Triangle offers its delete — the same routes the
+            // standalone screen takes, on any row.
+            if (reciter && event == hui::ui::Event::none && input.is_pressed(Action::west))
+            {
+                const int tag = tag_of(list.item(list.focus()));
+                if (tag >= 0)
+                    toggle_bulk_download(static_cast<std::size_t>(tag), feedback);
+                else
+                    feedback.play(hui::audio::Cue::error);
+            }
+            if (reciter && event == hui::ui::Event::none && input.is_pressed(Action::north))
+            {
+                const int tag = tag_of(list.item(list.focus()));
+                if (tag >= 0)
+                    offer_reciter_audio_delete(static_cast<std::size_t>(tag), feedback);
             }
             // The sheet closed itself on back (or the list refused one):
             // the list stops owning the focus.
@@ -3039,9 +3293,11 @@ void App::draw(hui::ui::Canvas &canvas, float time)
         hui::ui::text(list, fonts_->semibold, "Reciter", kSafeMargin, 160.0f, 44.0f, palette_.text);
         static const hui::ui::Hint kHints[] = {
             {hui::ui::Button::cross, "Select"},
+            {hui::ui::Button::square, "Download"},
+            {hui::ui::Button::triangle, "Delete audio"},
             {hui::ui::Button::circle, "Back"},
         };
-        draw_button_hints(canvas, {0.0f, 175.0f, 1920.0f, 64.0f}, kHints, 2);
+        draw_button_hints(canvas, {0.0f, 175.0f, 1920.0f, 64.0f}, kHints, 4);
         reciters_.draw(canvas);
         break;
     }
@@ -3108,6 +3364,21 @@ void App::draw(hui::ui::Canvas &canvas, float time)
         }
         reading_.set_highlight(highlight);
         reading_.draw(canvas);
+        // The offline download's viewer (owner 2026-12-16: "user should be
+        // able to read the quran/stream audio while the download is taking
+        // place"): a slim bar in the free strip under the Mushaf while the
+        // bulk job runs, and the numbers ride the badge line. Nothing here
+        // touches the reader or the player — both carry on underneath.
+        const bool bulk_running =
+            recitation_ != nullptr &&
+            recitation_->bulk_state() == RecitationPlayer::BulkState::kRunning;
+        if (bulk_running)
+        {
+            audio_bulk_progress_.set_bounds(
+                {kSafeMargin, 1010.0f, 1920.0f - 2.0f * kSafeMargin, 12.0f});
+            audio_bulk_progress_.draw(canvas);
+        }
+        std::string badge;
         if (recitation_ != nullptr && recitation_->state() != RecitationPlayer::State::kIdle)
         {
             // The badge says what the player is actually doing: fetching a
@@ -3128,15 +3399,29 @@ void App::draw(hui::ui::Canvas &canvas, float time)
             case RecitationPlayer::State::kLoading:
                 break;
             }
-            std::string label = state_label;
-            label += "  ·  " + to_text(recitation_->surah()) + ":" + to_text(recitation_->ayah());
+            badge = state_label;
+            badge += "  ·  " + to_text(recitation_->surah()) + ":" + to_text(recitation_->ayah());
             if (recitation_->repeat() == RecitationPlayer::Repeat::kAyah)
-                label += "  ·  repeat ayah";
+                badge += "  ·  repeat ayah";
             else if (recitation_->repeat() == RecitationPlayer::Repeat::kSurah)
-                label += "  ·  repeat surah";
-            hui::ui::text(list_, fonts_->regular, label, kSafeMargin, 1064.0f, 19.0f,
-                          palette_.text_muted);
+                badge += "  ·  repeat surah";
         }
+        if (bulk_running)
+        {
+            const int total = recitation_->bulk_total();
+            const int done = recitation_->bulk_done();
+            std::string offline =
+                "Offline audio  " + std::to_string(done) + "/" + std::to_string(total);
+            if (total > 0)
+                offline += "  ·  " + std::to_string(done * 100 / total) + "%";
+            const int queued = recitation_->bulk_queued_count();
+            if (queued > 0)
+                offline += "  ·  " + std::to_string(queued) + " more queued";
+            badge = badge.empty() ? std::move(offline) : badge + "  ·  " + offline;
+        }
+        if (!badge.empty())
+            hui::ui::text(list_, fonts_->regular, badge.c_str(), kSafeMargin, 1064.0f, 19.0f,
+                          palette_.text_muted);
         break;
     }
     case Screen::kSearch:
@@ -3178,6 +3463,8 @@ void App::draw(hui::ui::Canvas &canvas, float time)
         update_dialog_.draw(canvas);
     if (lang_delete_dialog_.visible())
         lang_delete_dialog_.draw(canvas);
+    if (audio_delete_dialog_.visible())
+        audio_delete_dialog_.draw(canvas);
 }
 
 hui::gfx::BackdropSpec App::backdrop(float time) const

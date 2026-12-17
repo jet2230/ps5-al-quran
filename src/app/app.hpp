@@ -38,6 +38,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace alquran
@@ -198,6 +199,23 @@ class App
     // the player's own path builder (the cache holds plain mp3 names, no
     // index). Runs at launch when the "Downloaded audio" setting says so.
     void purge_recitation_cache();
+    // The offline full-audio download (owner 2026-12-16: "the download is
+    // around 1 GB or more, show a progressive download viewer, user should
+    // be able to read the quran/stream audio while the download is taking
+    // place"): Square on a reciter's row queues that reciter's whole verse
+    // set as a download job, or stops it — a running job parks at its next
+    // verse boundary, a queued one leaves the queue, and the rest of the
+    // queue carries on. Jobs queue up across reciters (owner 2026-12-16:
+    // "add a queue if more than 1 reciter is selected for download"). The
+    // jobs run on the player's own worker, so the Mushaf, streaming and
+    // navigation carry on untouched; the bar, the badge and the row values
+    // just follow their counters. Triangle on a row offers to delete that
+    // reciter's downloaded audio — a partial job or a finished set alike.
+    void toggle_bulk_download(std::size_t index, hui::ui::Feedback &feedback);
+    void offer_reciter_audio_delete(std::size_t index, hui::ui::Feedback &feedback);
+    void delete_reciter_audio(std::size_t index, hui::ui::Feedback &feedback);
+    void poll_bulk(float dt);
+    std::string reciter_value_for(std::size_t index) const;
     void sync_cjk_face();
     std::string current_reciter_label() const;
     std::string lang_value_for(const LangEntry &entry) const;
@@ -338,6 +356,11 @@ class App
     // translation falls back to the bundled English when its pack goes).
     hui::ui::Dialog lang_delete_dialog_;
     std::size_t lang_delete_index_ = 0;
+    // The reciter-audio delete confirm: Triangle on a reciter row with a
+    // download (running, queued, paused, failed or finished) opens it;
+    // Delete stops the reciter's jobs and wipes its cached audio.
+    hui::ui::Dialog audio_delete_dialog_;
+    std::size_t audio_delete_index_ = 0;
     // The language screen's quick filter: the touchpad click toggles it and
     // the keyboard's letters narrow the list as they are typed (owner
     // request 2026-12-16). The filter matches id, language and name.
@@ -356,6 +379,14 @@ class App
     // "Downloaded audio" setting: keep the recitation cache between sessions
     // (the default), or clear it at launch so fragments never linger.
     bool audio_keep_cache_ = true;
+    // The offline full-audio download's viewer: a slim bar in the Mushaf's
+    // foot strip while the bulk job runs, fed from the player's counters.
+    hui::ui::ProgressBar audio_bulk_progress_;
+    // Every verse of the mushaf in order (surah, ayah) — the bulk queue.
+    // Built once from the database and stable across sessions, so the
+    // player's persisted cursor keeps meaning the same verse.
+    std::vector<std::pair<int, int>> bulk_verses_;
+    const std::vector<std::pair<int, int>> &bulk_verses();
 };
 
 } // namespace alquran

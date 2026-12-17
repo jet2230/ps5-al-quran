@@ -662,10 +662,19 @@ void ReadingView::draw(hui::ui::Canvas &canvas)
     if (info != nullptr)
     {
         // Both numeral systems side by side (owner 2026-12-16): the Western
-        // number and the Arabic-Indic one, then the name.
-        hui::ui::text(list, fonts_->semibold,
-                      to_text(info->index) + " " + arabic_num(info->index) + ".  " + info->name_en,
-                      kSafeMargin, 126.0f, 34.0f, palette_.text);
+        // number and the Arabic-Indic one, then the name. The Arabic-Indic
+        // number draws larger at the owner's request (2026-12-16: "increase
+        // the arabic number font ... next to verse & chapter"), sharing the
+        // Western number's baseline.
+        const std::string heading_west = to_text(info->index);
+        const std::string heading_arab = arabic_num(info->index);
+        const float west_width = hui::ui::text(list, fonts_->semibold, heading_west, kSafeMargin,
+                                               126.0f, 34.0f, palette_.text);
+        const float arab_x = kSafeMargin + west_width + 8.0f;
+        const float arab_width = hui::ui::text(list, fonts_->semibold, heading_arab, arab_x, 126.0f,
+                                               44.0f, palette_.text);
+        hui::ui::text(list, fonts_->semibold, ".  " + info->name_en, arab_x + arab_width + 8.0f,
+                      126.0f, 34.0f, palette_.text);
         std::string meta = info->type + "  ·  " + to_text(info->ayah_count) + " ayat";
         if (current != nullptr)
             meta += "  ·  Page " + to_text(current->page) + "  ·  Juz " + to_text(current->juz);
@@ -914,11 +923,21 @@ float ReadingView::draw_block(const hui::ui::Canvas &canvas, const AyahBlock &bl
         const float last_baseline = baseline - arabic_lh;
         const float marker_x = layout_.column_left - 34.0f;
         const float marker_y = last_baseline - settings_.arabic_size * 0.30f;
-        list.circle(marker_x, marker_y, 17.0f, palette_.accent);
-        list.ring(marker_x, marker_y, 18.6f, 1.4f, palette_.accent_soft);
-        hui::ui::text(list, fonts_->semibold,
-                      to_text(block.ayah->aya) + " " + arabic_num(block.ayah->aya), marker_x,
-                      marker_y + 6.0f, 17.0f, palette_.marker_text, hui::gfx::Align::center);
+        list.circle(marker_x, marker_y, 24.0f, palette_.accent);
+        list.ring(marker_x, marker_y, 25.6f, 1.4f, palette_.accent_soft);
+        // Western and Arabic-Indic side by side, centred as a pair on the
+        // roundel; both draw larger at the owner's second ask (2026-12-16:
+        // "the arabic number next to the verse number is still small — here
+        // increase both"), sharing one baseline.
+        const std::string marker_west = to_text(block.ayah->aya);
+        const std::string marker_arab = arabic_num(block.ayah->aya);
+        const float marker_west_width = fonts_->semibold.measure(marker_west, 20.0f);
+        const float marker_arab_width = fonts_->semibold.measure(marker_arab, 28.0f);
+        const float pair_left = marker_x - (marker_west_width + 5.0f + marker_arab_width) * 0.5f;
+        hui::ui::text(list, fonts_->semibold, marker_west, pair_left, marker_y + 7.0f, 20.0f,
+                      palette_.marker_text);
+        hui::ui::text(list, fonts_->semibold, marker_arab, pair_left + marker_west_width + 5.0f,
+                      marker_y + 7.0f, 28.0f, palette_.marker_text);
     }
 
     if (!block.translation_lines.empty())
