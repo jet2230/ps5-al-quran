@@ -5,6 +5,7 @@
 
 #include "app/console_tls.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 
@@ -19,15 +20,11 @@ int hbr_sockopt(void * /*clientp*/, curl_socket_t fd, curlsocktype purpose)
 {
     if (purpose == CURLSOCKTYPE_IPCXN)
     {
-        struct linger lng
-        {
-        };
+        struct linger lng{};
         lng.l_onoff = 1;
         lng.l_linger = 0;
         setsockopt(fd, SOL_SOCKET, SO_LINGER, &lng, sizeof(lng));
-        struct timeval tv
-        {
-        };
+        struct timeval tv{};
         tv.tv_sec = 2;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }
@@ -56,6 +53,18 @@ std::size_t hbr_header_cb(char *data, std::size_t size, std::size_t count, void 
     auto *self = static_cast<HttpByteReader *>(user);
     self->note_header(data, size * count);
     return size * count;
+}
+
+// The read-ahead thread's sink: its own body vector, disjoint from the
+// decode thread's body_ — the two performs must never share an accumulator
+// (the single-thread contract the callbacks were built around).
+std::size_t hbr_fetch_write_cb(char *data, std::size_t size, std::size_t count, void *user)
+{
+    auto *self = static_cast<HttpByteReader *>(user);
+    const std::size_t n = size * count;
+    self->fetch_body_.insert(self->fetch_body_.end(), reinterpret_cast<std::uint8_t *>(data),
+                             reinterpret_cast<std::uint8_t *>(data) + n);
+    return n;
 }
 
 void HttpByteReader::note_header(const char *line, std::size_t n)
@@ -123,6 +132,25 @@ HttpByteReader::~HttpByteReader()
 
 void HttpByteReader::close()
 {
+    // The helper thread owns fetch_easy_ and touches fetch_body_: stop and
+    // join it before either goes away. Its performs are bounded (10 s timeout,
+    // 5 s low-speed), so the join cannot ride a stalled peer forever.
+    fetch_stop_.store(true, std::memory_order_release);
+    if (fetch_thread_.joinable())
+        fetch_thread_.join();
+    fetch_armed_.store(false, std::memory_order_release);
+    if (fetch_easy_ != nullptr)
+    {
+        curl_easy_cleanup(fetch_easy_);
+        fetch_easy_ = nullptr;
+    }
+    fetch_body_.clear();
+    {
+        std::lock_guard<std::mutex> g(fetch_mtx_);
+        next_pos_ = 0;
+        next_data_.clear();
+        next_valid_ = false;
+    }
     if (easy_ != nullptr)
     {
         curl_easy_cleanup(easy_);
@@ -225,6 +253,7 @@ bool HttpByteReader::open(const std::string &url)
         size_ = total;
         ranges_ok_ = true;
         opened_ = true;
+        start_fetch_thread();
         return true;
     }
 
@@ -234,6 +263,7 @@ bool HttpByteReader::open(const std::string &url)
     {
         size_ = static_cast<std::uint64_t>(content_length_);
         opened_ = true;
+        start_fetch_thread();
         return true;
     }
     return false;
@@ -241,7 +271,13 @@ bool HttpByteReader::open(const std::string &url)
 
 bool HttpByteReader::transfer(std::uint64_t pos, std::size_t n, std::vector<std::uint8_t> *out)
 {
-    if (easy_ == nullptr || n == 0)
+    return transfer_with(easy_, body(), pos, n, out);
+}
+
+bool HttpByteReader::transfer_with(CURL *easy, std::vector<std::uint8_t> &body, std::uint64_t pos,
+                                   std::size_t n, std::vector<std::uint8_t> *out)
+{
+    if (easy == nullptr || n == 0)
         return false;
     // Clamp the request to the file; a range past EOF is a caller error the
     // demuxer must not paper over with zeros.
@@ -257,18 +293,18 @@ bool HttpByteReader::transfer(std::uint64_t pos, std::size_t n, std::vector<std:
     std::snprintf(range, sizeof(range), "%llu-%llu", static_cast<unsigned long long>(pos),
                   static_cast<unsigned long long>(end));
 
-    body().clear();
-    curl_easy_setopt(easy_, CURLOPT_RANGE, range);
-    const CURLcode code = curl_easy_perform(easy_);
+    body.clear();
+    curl_easy_setopt(easy, CURLOPT_RANGE, range);
+    const CURLcode code = curl_easy_perform(easy);
     if (code != CURLE_OK)
         return false;
     long status = 0;
-    curl_easy_getinfo(easy_, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &status);
     if (status != 206 && status != 200)
         return false;
-    if (body().size() < n)
+    if (body.size() < n)
         return false; // short body: the host truncated the range
-    *out = std::move(body());
+    *out = std::move(body);
     return true;
 }
 
@@ -288,8 +324,27 @@ bool HttpByteReader::read(std::uint64_t pos, void *dst, std::size_t n)
         return true;
     }
 
-    // Miss. When this read continues the previous window, fetch beyond the
-    // ask so the forward walks (box scan, sample stream) amortise.
+    // Miss. First the read-ahead: if the helper already fetched the region
+    // this read needs, swap it in and stay off the network — that swap is
+    // what keeps the ambient backdrop moving through the ~10-15 s window
+    // boundaries the synchronous refill used to freeze on.
+    {
+        std::lock_guard<std::mutex> g(fetch_mtx_);
+        if (next_valid_ && next_pos_ == pos && pos + n <= next_pos_ + next_data_.size())
+        {
+            window_.pos = pos;
+            window_.data = std::move(next_data_);
+            window_.valid = true;
+            next_valid_ = false;
+            fetch_armed_.store(true, std::memory_order_release);
+            std::memcpy(dst, window_.data.data(), n);
+            return true;
+        }
+    }
+
+    // Still a miss. When this read continues the previous window, fetch
+    // beyond the ask so the forward walks (box scan, sample stream)
+    // amortise.
     const bool contiguous = window_.valid && window_.pos + window_.data.size() == pos;
     std::size_t want = n;
     if (contiguous && prefetch_ != 0)
@@ -304,11 +359,82 @@ bool HttpByteReader::read(std::uint64_t pos, void *dst, std::size_t n)
     std::vector<std::uint8_t> buf;
     if (!transfer(pos, want, &buf))
         return false;
-    window_.pos = pos;
-    window_.data = std::move(buf);
-    window_.valid = true;
+    {
+        std::lock_guard<std::mutex> g(fetch_mtx_);
+        window_.pos = pos;
+        window_.data = std::move(buf);
+        window_.valid = true;
+        fetch_armed_.store(true, std::memory_order_release);
+    }
     std::memcpy(dst, window_.data.data(), n);
     return true;
+}
+
+bool HttpByteReader::start_fetch_thread()
+{
+    fetch_easy_ = curl_easy_init();
+    if (fetch_easy_ == nullptr)
+        return false;
+    // The decode thread's policy verbatim, with tighter bounds: a read-ahead
+    // that cannot keep pace must give up soon, not ride a 30 s stall.
+    curl_easy_setopt(fetch_easy_, CURLOPT_URL, url_.c_str());
+    curl_easy_setopt(fetch_easy_, CURLOPT_WRITEFUNCTION, hbr_fetch_write_cb);
+    curl_easy_setopt(fetch_easy_, CURLOPT_WRITEDATA, this);
+    curl_easy_setopt(fetch_easy_, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(fetch_easy_, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(fetch_easy_, CURLOPT_TIMEOUT, 10L);
+    curl_easy_setopt(fetch_easy_, CURLOPT_FRESH_CONNECT, 1L);
+    curl_easy_setopt(fetch_easy_, CURLOPT_SOCKOPTFUNCTION, hbr_sockopt);
+    curl_easy_setopt(fetch_easy_, CURLOPT_SOCKOPTDATA, nullptr);
+    // The slist is read-only during a perform; sharing it across the two
+    // handles is safe — close() frees it only after both are gone.
+    curl_easy_setopt(fetch_easy_, CURLOPT_HTTPHEADER, headers_);
+    curl_easy_setopt(fetch_easy_, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+    curl_easy_setopt(fetch_easy_, CURLOPT_LOW_SPEED_TIME, 5L);
+    curl_easy_setopt(fetch_easy_, CURLOPT_IPRESOLVE, static_cast<long>(CURL_IPRESOLVE_V4));
+    curl_easy_setopt(fetch_easy_, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(fetch_easy_, CURLOPT_USERAGENT, "AlQuran/1.0 (PS5 homebrew)");
+    curl_easy_setopt(fetch_easy_, CURLOPT_CAINFO, ca_path_.c_str());
+    curl_easy_setopt(fetch_easy_, CURLOPT_SSL_CTX_FUNCTION, console_tls::ssl_ctx_callback);
+    curl_easy_setopt(fetch_easy_, CURLOPT_SSL_CTX_DATA, &ca_path_);
+    curl_easy_setopt(fetch_easy_, CURLOPT_SSL_VERIFYPEER, 0L);
+    fetch_stop_.store(false, std::memory_order_release);
+    fetch_thread_ = std::thread([this] { fetch_loop(); });
+    return true;
+}
+
+void HttpByteReader::fetch_loop()
+{
+    while (!fetch_stop_.load(std::memory_order_acquire))
+    {
+        if (!fetch_armed_.exchange(false, std::memory_order_acq_rel))
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        std::uint64_t pos = 0;
+        {
+            std::lock_guard<std::mutex> g(fetch_mtx_);
+            if (!window_.valid || fetch_stop_.load(std::memory_order_acquire))
+                continue;
+            pos = window_.pos + window_.data.size();
+        }
+        const std::uint64_t room = size_ - pos;
+        if (room == 0)
+            continue;
+        std::size_t want = prefetch_ != 0 ? prefetch_ : static_cast<std::size_t>(room);
+        if (want > room)
+            want = static_cast<std::size_t>(room);
+        std::vector<std::uint8_t> buf;
+        if (!transfer_with(fetch_easy_, fetch_body_, pos, want, &buf))
+            continue;
+        std::lock_guard<std::mutex> g(fetch_mtx_);
+        if (fetch_stop_.load(std::memory_order_acquire))
+            break;
+        next_pos_ = pos;
+        next_data_ = std::move(buf);
+        next_valid_ = true;
+    }
 }
 
 } // namespace alquran::media

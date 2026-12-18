@@ -1071,3 +1071,28 @@ small-write behaviour differs). What is proven: the stalls moved into the
 buffered streams' callers, the GPU was never blocked (0.003 ms flip), and
 the user-confirmed freezes stopped. If anything recurs, the breakdown line
 names the phase and the flush guarantees it is on disk.
+
+## Showcase video jitter — open (2026-12-18, deferred to next session)
+
+Owner report after the pink-gold / prune / pacing deploy: residual jitter
+remains, deferred by owner ("work on it next time"). State of the hunt:
+
+- Signatures seen, in order of appearance:
+  1. Verse-switch frames: `update=116-118` cold HarfBuzz shaping on both
+     providers (fixed by `App::preshape_next_verse`, 2 words/frame).
+  2. Uniform flood: consecutive frames `total=159-160 update=77-78
+     draw=80-81`, clustered in the post-EOF / pre-advance window. Update AND
+     draw bloating by the same amount together = main-thread preemption,
+     not one expensive call.
+- Attempts so far: park-sleep outside the recitation mutex; read-ahead
+  thread in `http_byte_reader`; episode watchdog; launch priming of the
+  video worker (REVERTED — made it worse); publish paced to ~30 fps in
+  `ShowcaseVideo::publish_frame` (convert is a ~2 Mpixel scalar loop on the
+  worker thread; unpaced catch-up bursts starve the main thread).
+- Forensics shipped with the open build: the `[main] stall breakdown` line
+  now carries `rec_lock=` (recitation mutex wait), `rec_tot=` (recitation
+  update total), `vid_pub=` (last NV12->RGBA convert), `pre=` (verse
+  pre-shape). Next session: reproduce, pull `dev/app.log` via WFM, and read
+  these four against the phase split — they name the blocking call.
+- Ruled out: ring-slot tearing (generation guard), read-ahead window holes
+  (contiguity enforced), GPU driver dumps (present phase ~0-1 ms).

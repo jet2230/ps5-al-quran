@@ -42,9 +42,7 @@ const std::string &ca_bundle_path()
 {
     static const std::string path = []
     {
-        struct stat info
-        {
-        };
+        struct stat info{};
         if (stat(kCaBundle, &info) == 0 && info.st_size > 0)
             return std::string(kCaBundle);
         hui::sys::log("[packs] no CA bundle at %s; TLS may fail", kCaBundle);
@@ -61,15 +59,11 @@ int an_sockopt(void * /*clientp*/, curl_socket_t fd, curlsocktype purpose)
 {
     if (purpose == CURLSOCKTYPE_IPCXN)
     {
-        struct linger lng
-        {
-        };
+        struct linger lng{};
         lng.l_onoff = 1;
         lng.l_linger = 0;
         setsockopt(fd, SOL_SOCKET, SO_LINGER, &lng, sizeof(lng));
-        struct timeval tv
-        {
-        };
+        struct timeval tv{};
         tv.tv_sec = 2;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }

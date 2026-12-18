@@ -463,9 +463,7 @@ TEST_F(ZipTest, RoundTripsDeflateAndStoredEntries)
     EXPECT_EQ(content, R"({"contentVersion":"01.000.002"})");
     ASSERT_TRUE(read_file(root_ + "/staging/app/assets/deep/nested.txt", &content));
     EXPECT_EQ(content, "hello update");
-    struct stat info
-    {
-    };
+    struct stat info{};
     EXPECT_EQ(::stat((root_ + "/staging/app/sce_sys").c_str(), &info), 0);
     EXPECT_TRUE(S_ISDIR(info.st_mode));
 }

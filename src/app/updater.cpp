@@ -65,9 +65,7 @@ constexpr std::size_t kMaxStagedFileBytes = 96u << 20;
 
 bool file_exists(const std::string &path)
 {
-    struct stat info
-    {
-    };
+    struct stat info{};
     return ::stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
 }
 
@@ -79,9 +77,7 @@ bool file_exists(const std::string &path)
 // with errno 13 otherwise).
 bool copy_staged_file(const std::string &src, const std::string &dst, std::string *error)
 {
-    struct stat info
-    {
-    };
+    struct stat info{};
     if (::stat(src.c_str(), &info) != 0 || !S_ISREG(info.st_mode))
     {
         *error = src + ": " + std::strerror(errno);
@@ -240,15 +236,11 @@ int an_sockopt(void * /*clientp*/, curl_socket_t fd, curlsocktype purpose)
 {
     if (purpose == CURLSOCKTYPE_IPCXN)
     {
-        struct linger lng
-        {
-        };
+        struct linger lng{};
         lng.l_onoff = 1;
         lng.l_linger = 0;
         setsockopt(fd, SOL_SOCKET, SO_LINGER, &lng, sizeof(lng));
-        struct timeval tv
-        {
-        };
+        struct timeval tv{};
         tv.tv_sec = 2;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }

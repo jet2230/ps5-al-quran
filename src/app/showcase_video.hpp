@@ -114,6 +114,16 @@ class ShowcaseVideo
     {
         return clip_ready_.load(std::memory_order_acquire);
     }
+    // True once the worker has published at least one frame this session —
+    // the entry point uses it to skip a pointless reshuffle of a primed,
+    // mid-episode worker (owner 2026-12-18 wavy-gradient load window).
+    bool has_frames() const
+    {
+        return written_.load(std::memory_order_acquire) > 0;
+    }
+    // Jitter forensics (owner 2026-12-18): microseconds the last publish
+    // spent in the NV12->RGBA convert — the worker-side CPU hog suspect.
+    std::atomic<long long> dbg_publish_us_{0};
 
   private:
     void worker_loop();

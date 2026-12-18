@@ -56,6 +56,15 @@ constexpr int kAllDeadRestSeconds = 15;
 
 using Clock = std::chrono::steady_clock;
 
+// Monotonic ms since boot on every worker log line: the stutter and the
+// stuck-visit reports are periodic, and periods are only provable from a
+// log with times on it.
+long long log_t()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch())
+        .count();
+}
+
 // std::random_device is a BROKEN STUB in this toolchain's libc++: its
 // ctor/dtor are empty (ret-only) and operator() is a tail `jmp` through a GOT
 // slot that carries no relocation, so the slot stays NULL and the jump faults
@@ -115,6 +124,34 @@ bool ShowcaseVideo::init(std::string *error)
         if (error != nullptr)
             *error = "catalog unparseable";
         return false;
+    }
+    // Prune the retired Apple Aerial endpoints (owner 2026-12-18: every
+    // episode opened with a ~30 s wavy-gradient probe window on these
+    // dead sylvan.apple.com URLs — Apple retired the public endpoint, so
+    // they are unreachable from every network, not just this one).
+    {
+        std::size_t dropped_urls = 0;
+        std::size_t kept = 0;
+        for (auto &clip : catalog_)
+        {
+            std::vector<std::pair<std::string, std::string>> live;
+            live.reserve(clip.urls.size());
+            for (auto &u : clip.urls)
+            {
+                if (u.second.find("sylvan.apple.com") != std::string::npos)
+                    ++dropped_urls;
+                else
+                    live.push_back(std::move(u));
+            }
+            clip.urls = std::move(live);
+            if (!clip.urls.empty())
+                ++kept;
+        }
+        catalog_.erase(std::remove_if(catalog_.begin(), catalog_.end(),
+                                      [](const media::ClipEntry &c) { return c.urls.empty(); }),
+                       catalog_.end());
+        hui::sys::log("[showcase-video] catalog pruned: %zu dead URLs, %zu clips kept",
+                      dropped_urls, kept);
     }
     if (catalog_.empty())
     {
@@ -453,9 +490,31 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
         std::size_t sample_idx = 0;
         bool draining = false;
         bool done = false;
+        // Episode watchdog (owner 2026-12-18: visits that sat on the gradient
+        // / "wavy colours" backdrop): a clip that never delivers a first
+        // frame, or stops delivering mid-clip, is abandoned for the next
+        // variant instead of riding a 20-30 s timeout chain past the gate.
+        const Clock::time_point clip_start = Clock::now();
+        Clock::time_point last_pub = clip_start;
+        bool got_frame = false;
         while (!done && worker_running_.load(std::memory_order_acquire) &&
                generation_.load(std::memory_order_acquire) == generation)
         {
+            const Clock::time_point tick = Clock::now();
+            if (got_frame && tick - last_pub > std::chrono::seconds(10))
+            {
+                hui::sys::log("[showcase-video][t=%lld] %s: no frame for 10 s mid-clip — "
+                              "abandoned",
+                              log_t(), clip.id.c_str());
+                return false;
+            }
+            if (!got_frame && tick - clip_start > std::chrono::seconds(12))
+            {
+                hui::sys::log("[showcase-video][t=%lld] %s: no first frame within 12 s — "
+                              "abandoned",
+                              log_t(), clip.id.c_str());
+                return false;
+            }
             if (!draining && sample_idx < track.samples.size())
             {
                 const Clock::time_point now = Clock::now();
@@ -504,8 +563,9 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                     // Heartbeat: a "stopped streaming" report should be
                     // diagnosable from the log alone (~30 s of clip each).
                     if (sample_idx % kHeartbeatSamples == 0)
-                        hui::sys::log("[showcase-video] %s: %zu/%zu samples fed", clip.id.c_str(),
-                                      static_cast<std::size_t>(sample_idx), track.samples.size());
+                        hui::sys::log("[showcase-video][t=%lld] %s: %zu/%zu samples fed", log_t(),
+                                      clip.id.c_str(), static_cast<std::size_t>(sample_idx),
+                                      track.samples.size());
                 }
             }
 
@@ -517,13 +577,18 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                 {
                     if (!publish_frame(frame, track.width, track.height, generation))
                         return false;
+                    got_frame = true;
+                    last_pub = Clock::now();
                     if (!clip_ready_.exchange(true, std::memory_order_acq_rel))
                     {
                         // The first frame of this clip: the gate opens (the
                         // app latches past its entry loading bar) and the
                         // drain bar empties for good.
                         load_progress_.store(1.0f, std::memory_order_release);
-                        hui::sys::log("[showcase-video] %s: first frame - ready", clip.id.c_str());
+                        hui::sys::log("[showcase-video][t=%lld] %s: first frame - ready "
+                                      "(coded %ux%u ypitch %u)",
+                                      log_t(), clip.id.c_str(), frame.width, frame.height,
+                                      frame.y_pitch);
                     }
                 }
             }
@@ -564,7 +629,7 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
         vdec.close();
         if (generation_.load(std::memory_order_acquire) != generation)
             return false; // left mid-clip: not a failure
-        hui::sys::log("[showcase-video] clip %s complete", clip.id.c_str());
+        hui::sys::log("[showcase-video][t=%lld] clip %s complete", log_t(), clip.id.c_str());
         return true;
     }
     if (variants > 0 && profile_skips == variants)
@@ -591,6 +656,7 @@ void ShowcaseVideo::bump_load(float progress)
 bool ShowcaseVideo::publish_frame(const media::VdecFrame &frame, std::uint32_t display_w,
                                   std::uint32_t display_h, std::uint64_t generation)
 {
+    const auto t0 = std::chrono::steady_clock::now();
     const std::uint64_t w = written_.load(std::memory_order_relaxed);
     const int slot = static_cast<int>(w % static_cast<std::uint64_t>(kRingSlots));
     // Never overwrite the slot the frame thread may still be uploading (the
@@ -605,7 +671,21 @@ bool ShowcaseVideo::publish_frame(const media::VdecFrame &frame, std::uint32_t d
     // aspect, MB-padded height for the UV offset) into the 1920x1080 slot.
     media::nv12_to_rgba_cover(frame.data, display_w, display_h, frame.height, frame.y_pitch,
                               slots_[slot].rgba.data(), kFrameW, kFrameH);
+    dbg_publish_us_.store(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+            .count());
     written_.store(w + 1, std::memory_order_release);
+    // Pace the publish to the source frame rate (owner 2026-12-18 jitter
+    // flood): the convert is a ~2 Mpixel scalar loop on this thread, and
+    // decoding as fast as the network allows turned every catch-up burst
+    // into a CPU-starvation window where the main thread's update AND draw
+    // both bloated ~80 ms (preemption hits every phase equally — the
+    // uniform 159-160 ms stall signature). Capping at ~30 fps matches the
+    // clips' own rate and keeps the worker off the main thread's core.
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    const auto budget = std::chrono::milliseconds(30);
+    if (elapsed < budget)
+        std::this_thread::sleep_for(budget - elapsed);
     return true;
 }
 

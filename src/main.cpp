@@ -138,6 +138,32 @@ int main()
         hui::sys::log("[alquran] fatal: %s", error.c_str());
         hui::sys::park();
     }
+    // Logo card (owner 2026-12-18): the bundled RGBA8 raw with its 8-byte
+    // w/h header, uploaded once; the home screen draws it in place of the
+    // text title. A missing asset leaves the text title as the fallback.
+    // (read_file is string-only; std::string carries the bytes as-is.)
+    std::string logo;
+    if (hui::save::read_file(std::string(kAssets) + "/logo.rgba", &logo, 4u * 1024u * 1024u) &&
+        logo.size() > 16u)
+    {
+        const unsigned char *lb = reinterpret_cast<const unsigned char *>(logo.data());
+        std::uint32_t lw =
+            static_cast<std::uint32_t>(lb[0]) | (static_cast<std::uint32_t>(lb[1]) << 8) |
+            (static_cast<std::uint32_t>(lb[2]) << 16) | (static_cast<std::uint32_t>(lb[3]) << 24);
+        std::uint32_t lh =
+            static_cast<std::uint32_t>(lb[4]) | (static_cast<std::uint32_t>(lb[5]) << 8) |
+            (static_cast<std::uint32_t>(lb[6]) << 16) | (static_cast<std::uint32_t>(lb[7]) << 24);
+        if (lw > 0 && lh > 0 && logo.size() >= 8u + static_cast<std::size_t>(lw) * lh * 4u)
+        {
+            const std::uint32_t tex =
+                renderer.batch().create_texture(static_cast<int>(lw), static_cast<int>(lh), lb + 8);
+            if (tex != 0)
+            {
+                app.set_logo_texture(tex, static_cast<int>(lw), static_cast<int>(lh));
+                hui::sys::log("[alquran] logo %ux%u uploaded", lw, lh);
+            }
+        }
+    }
     // The mixer's stream slots are attached while App::init wires the
     // recitation player; start the audio thread only after that, the order
     // the kit's mixer asks for.
@@ -196,15 +222,24 @@ int main()
         const std::int64_t work_us = t_present - t_frame;
         if (work_us > 150000)
         {
+            // Jitter forensics (owner 2026-12-18): the four candidate
+            // culprits beside the phase split, so the next session's log
+            // names the blocking call instead of leaving a guess.
+            const long long j_lock = app.dbg_rec_lock_us();
+            const long long j_tot = app.dbg_rec_total_us();
+            const long long j_pub = app.dbg_video_publish_us();
+            const long long j_pre = app.dbg_preshape_us();
             hui::sys::log("[main] stall breakdown: total=%lld ms  pad=%lld  tracker=%lld  "
-                          "update=%lld  cues=%lld  draw=%lld  present=%lld",
+                          "update=%lld  cues=%lld  draw=%lld  present=%lld  "
+                          "rec_lock=%lld  rec_tot=%lld  vid_pub=%lld  pre=%lld",
                           static_cast<long long>(work_us / 1000),
                           static_cast<long long>((t_pad - t_frame) / 1000),
                           static_cast<long long>((t_tracker - t_pad) / 1000),
                           static_cast<long long>((t_update - t_tracker) / 1000),
                           static_cast<long long>((t_cues - t_update) / 1000),
                           static_cast<long long>((t_draw - t_cues) / 1000),
-                          static_cast<long long>((t_present - t_draw) / 1000));
+                          static_cast<long long>((t_present - t_draw) / 1000), j_lock, j_tot, j_pub,
+                          j_pre);
             // The log stream is buffered now (runtime_shims.c); freeze
             // evidence must reach the volume even if the next frame dies.
             std::fflush(stdout);

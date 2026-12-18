@@ -19,8 +19,11 @@
 
 #include <curl/curl.h>
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace alquran::media
@@ -32,6 +35,7 @@ namespace alquran::media
 std::size_t hbr_write_cb(char *data, std::size_t size, std::size_t count, void *user);
 std::size_t hbr_header_cb(char *data, std::size_t size, std::size_t count, void *user);
 int hbr_sockopt(void *clientp, curl_socket_t fd, curlsocktype purpose);
+std::size_t hbr_fetch_write_cb(char *data, std::size_t size, std::size_t count, void *user);
 
 class HttpByteReader : public ByteReader
 {
@@ -77,6 +81,7 @@ class HttpByteReader : public ByteReader
 
     friend std::size_t alquran::media::hbr_write_cb(char *, std::size_t, std::size_t, void *);
     friend std::size_t alquran::media::hbr_header_cb(char *, std::size_t, std::size_t, void *);
+    friend std::size_t alquran::media::hbr_fetch_write_cb(char *, std::size_t, std::size_t, void *);
 
   private:
     struct Transfer
@@ -89,6 +94,17 @@ class HttpByteReader : public ByteReader
     // One range GET into `out`. The write callback appends through `this`,
     // which outlives every perform.
     bool transfer(std::uint64_t pos, std::size_t n, std::vector<std::uint8_t> *out);
+
+    // The same GET on an arbitrary handle into an arbitrary sink: the
+    // read-ahead thread owns its own easy handle and body vector so the two
+    // performs never share a curl handle or an accumulator.
+    bool transfer_with(CURL *easy, std::vector<std::uint8_t> &body, std::uint64_t pos,
+                       std::size_t n, std::vector<std::uint8_t> *out);
+
+    // Read-ahead helper: waits to be armed, fetches the window past the one
+    // being consumed, parks it in next_ for read() to swap in.
+    void fetch_loop();
+    bool start_fetch_thread();
 
     // Curl-callback plumbing: the body accumulator and the probe's captured
     // headers. All members, so nothing a callback touches can die mid-flight.
@@ -112,6 +128,21 @@ class HttpByteReader : public ByteReader
     long content_length_ = 0;
     std::vector<std::uint8_t> body_;
     CURL *easy_ = nullptr;
+    // Read-ahead (owner 2026-12-18: a ~1-2 Mbps clip exhausts the 2 MiB
+    // window every ~10-15 s of playback and the blocking refill froze the
+    // ambient backdrop on every miss). The helper thread fetches the window
+    // past the one being consumed; read() swaps it in without touching the
+    // network while the helper keeps pace. All guarded by fetch_mtx_ except
+    // the two atomics.
+    std::thread fetch_thread_;
+    std::atomic<bool> fetch_stop_{false};
+    std::atomic<bool> fetch_armed_{false};
+    std::mutex fetch_mtx_;
+    std::uint64_t next_pos_ = 0;
+    std::vector<std::uint8_t> next_data_;
+    bool next_valid_ = false;
+    CURL *fetch_easy_ = nullptr;
+    std::vector<std::uint8_t> fetch_body_;
     // CURLOPT_HTTPHEADER slist. A member, not an open()-local: the handle
     // re-references it on every transfer() perform, so freeing it after the
     // probe (the old code) left curl walking freed memory on the first real

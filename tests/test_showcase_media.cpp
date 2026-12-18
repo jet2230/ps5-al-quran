@@ -71,7 +71,7 @@ TEST(AnnexbTest, ReadsHevcProfileFromSps)
     std::vector<std::uint8_t> sps = {0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03};
     cfg.param_sets = {sps};
     EXPECT_EQ(hevc_profile_idc(cfg), 2); // Main 10
-    cfg.param_sets[0][3] = 0x01; // rewrite the stored copy: Main, 8-bit
+    cfg.param_sets[0][3] = 0x01;         // rewrite the stored copy: Main, 8-bit
     EXPECT_EQ(hevc_profile_idc(cfg), 1);
     // A VPS ahead of the SPS must not confuse the scan.
     const std::vector<std::uint8_t> vps = {0x40, 0x01, 0x0C, 0x00};

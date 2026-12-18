@@ -59,8 +59,23 @@ class App
               const hui::ui::Fonts *fonts, hui::audio::Mixer *mixer, std::string *error,
               hui::ui::FontRef *showcase_font = nullptr);
 
+    // Jitter forensics (owner 2026-12-18): the uniform 159-160 ms stall
+    // flood's update/draw phases bloat together, so the log prints the
+    // candidate culprits beside it: recitation lock-wait, recitation total,
+    // video publish convert, and the verse pre-shape.
+    long long dbg_rec_lock_us() const;
+    long long dbg_rec_total_us() const;
+    long long dbg_video_publish_us() const;
+    long long dbg_preshape_us() const
+    {
+        return dbg_preshape_us_;
+    }
+
     void update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feedback);
     void draw(hui::ui::Canvas &canvas, float time);
+
+    // Logo card upload (owner 2026-12-18), called by main after init.
+    void set_logo_texture(std::uint32_t texture, int width, int height);
 
     // The frame's backdrop, for the owner to hand to the renderer before
     // the draw list is drawn. `time` drives its idle motion.
@@ -490,6 +505,23 @@ class App
     // Showcase then draws with the shared Hafs stack.
     std::unique_ptr<UthmaniText> uthmani_showcase_;
     const hui::ui::FontRef *showcase_font_ = nullptr;
+    // Logo card (owner 2026-12-18): the bundled RGBA8 upload main creates;
+    // drawn on the home screen in place of the text title. Zero when the
+    // asset is missing — the text title then returns.
+    std::uint32_t logo_texture_ = 0;
+    int logo_w_ = 0;
+    int logo_h_ = 0;
+    // Next-verse pre-shape (owner 2026-12-18: the whole-app hitch at every
+    // verse boundary — the switch frame shaped the new verse's words cold on
+    // both providers, a 160-210 ms frame). A couple of words per frame during
+    // the CURRENT verse's playback fills the shape caches, so the switch frame
+    // draws from them.
+    void preshape_next_verse();
+    std::u32string preshape_run_;
+    std::size_t preshape_word_ = 0;
+    int preshape_sura_ = 0;
+    long long dbg_preshape_us_ = 0;
+    int preshape_aya_ = 0;
 };
 
 } // namespace alquran

@@ -65,9 +65,7 @@ std::atomic<int> g_pending_cleanups{0};
 
 bool file_size(const std::string &path, long long *size)
 {
-    struct stat info
-    {
-    };
+    struct stat info{};
     if (stat(path.c_str(), &info) != 0)
         return false;
     *size = static_cast<long long>(info.st_size);
@@ -188,9 +186,7 @@ bool RecitationPlayer::init(const std::string &cache_dir, const Reciter &reciter
     // The sandbox's static curl carries no CA store of its own, and the
     // everyayah.com certificate chain only verifies against a real bundle:
     // point it at the one shipped with the app when that file is there.
-    struct stat ca_info
-    {
-    };
+    struct stat ca_info{};
     constexpr const char *kBundle = "/app0/assets/certs/cacert.pem";
     if (stat(kBundle, &ca_info) == 0 && ca_info.st_size > 0)
         ca_path_ = kBundle;
@@ -686,11 +682,15 @@ void RecitationPlayer::cycle_repeat()
 
 void RecitationPlayer::update(float /*dt*/)
 {
+    const auto t0 = std::chrono::steady_clock::now();
     int surah = 0;
     int ayah = 0;
     bool due = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        const auto t_locked = std::chrono::steady_clock::now();
+        dbg_lock_us_.store(
+            std::chrono::duration_cast<std::chrono::microseconds>(t_locked - t0).count());
         if (eof_pending_)
         {
             eof_pending_ = false;
@@ -720,6 +720,9 @@ void RecitationPlayer::update(float /*dt*/)
             static_cast<unsigned long long>(frames_written_.load(std::memory_order_relaxed)));
         on_advance_(surah, ayah);
     }
+    dbg_total_us_.store(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+            .count());
 }
 
 namespace
@@ -737,18 +740,14 @@ int an_sockopt(void * /*clientp*/, curl_socket_t fd, curlsocktype purpose)
 {
     if (purpose == CURLSOCKTYPE_IPCXN)
     {
-        struct linger lng
-        {
-        };
+        struct linger lng{};
         lng.l_onoff = 1;
         lng.l_linger = 0;
         setsockopt(fd, SOL_SOCKET, SO_LINGER, &lng, sizeof(lng));
         // Bound any read-driven block — e.g. a TLS shutdown waiting for the
         // peer's close_notify — instead of letting it ride the server's
         // keep-alive timer.
-        struct timeval tv
-        {
-        };
+        struct timeval tv{};
         tv.tv_sec = 2;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }

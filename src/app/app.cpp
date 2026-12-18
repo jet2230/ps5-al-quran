@@ -145,9 +145,7 @@ std::string ascii_lower(std::string value)
 
 bool file_exists(const std::string &path)
 {
-    struct stat info
-    {
-    };
+    struct stat info{};
     return stat(path.c_str(), &info) == 0;
 }
 
@@ -199,15 +197,94 @@ std::size_t word_count(const std::string &line)
 // Showcase draws a handful of lines, so the cost is nothing beside the video
 // upload the frame already carries.
 void draw_gold_text(hui::gfx::DrawList &list, const hui::ui::FontRef &font, const std::string &text,
-                    float x, float y, float size, hui::gfx::Align align, hui::gfx::Color body)
+                    float x, float y, float size, hui::gfx::Align align, hui::gfx::Color body,
+                    float alpha = 1.0f)
 {
-    const hui::gfx::Color shadow = hui::gfx::Color::rgb(0x1c1303, 0.60f);
-    const hui::gfx::Color base = hui::gfx::Color::rgb(0xa9770e);
-    const hui::gfx::Color sheen = hui::gfx::Color::rgb(0xfaeec2);
+    const hui::gfx::Color shadow = hui::gfx::Color::rgb(0x1c1303, 0.60f * alpha);
+    const hui::gfx::Color base = hui::gfx::Color::rgb(0xa9770e).with_alpha(alpha);
+    const hui::gfx::Color sheen = hui::gfx::Color::rgb(0xfaeec2).with_alpha(alpha);
     hui::ui::text(list, font, text, x + 2.0f, y + 2.0f, size, shadow, align);
     hui::ui::text(list, font, text, x, y + 1.0f, size, base, align);
     hui::ui::text(list, font, text, x - 1.0f, y - 1.0f, size, sheen, align);
     hui::ui::text(list, font, text, x, y, size, body, align);
+}
+
+// The recited-word stamp in pink gold (owner 2026-12-18: the flat blush
+// tint read as a colour swap, not a metal). Same four-pass recipe as the
+// gold stamp but in the rose-metal family: a deep rose-maroon drop shadow
+// to lift it off the video, a dark rose under-edge for the metal's body,
+// a champagne-pink sheen on the upper-left rim, and the blush-pink face
+// on top. Four draws, one word per frame: nothing beside the video upload.
+void draw_pink_gold_text(hui::gfx::DrawList &list, const hui::ui::FontRef &font,
+                         const std::string &text, float x, float y, float size,
+                         hui::gfx::Align align)
+{
+    const hui::gfx::Color shadow = hui::gfx::Color::rgb(0x240a10, 0.60f);
+    const hui::gfx::Color base = hui::gfx::Color::rgb(0x9c5560);
+    const hui::gfx::Color sheen = hui::gfx::Color::rgb(0xffdfe3);
+    const hui::gfx::Color face = hui::gfx::Color::rgb(0xffb5c0);
+    hui::ui::text(list, font, text, x + 2.0f, y + 2.0f, size, shadow, align);
+    hui::ui::text(list, font, text, x, y + 1.0f, size, base, align);
+    hui::ui::text(list, font, text, x - 1.0f, y - 1.0f, size, sheen, align);
+    hui::ui::text(list, font, text, x, y, size, face, align);
+}
+
+// Readability pass for the light text riding the video backdrop (owner
+// 2026-12-18: the white translation vanished over bright clips). A single
+// offset drop shadow under the body — the owner rejected the eight-pass
+// outline as a black halo. Two draws a line over a handful of lines:
+// nothing beside the frame's video upload.
+void draw_shadowed_text(hui::gfx::DrawList &list, const hui::ui::FontRef &font,
+                        const std::string &text, float x, float y, float size,
+                        hui::gfx::Align align, hui::gfx::Color body)
+{
+    const hui::gfx::Color shadow = hui::gfx::Color::rgb(0x000000, 0.55f);
+    hui::ui::text(list, font, text, x + 2.0f, y + 2.0f, size, shadow, align);
+    hui::ui::text(list, font, text, x, y, size, body, align);
+}
+
+// UTF-8 to UTF-32 for the shaping providers' cache prefill: the kit hands
+// complex runs across as u32, the database stores UTF-8.
+std::u32string utf8_to_u32(const std::string &s)
+{
+    std::u32string out;
+    out.reserve(s.size());
+    std::size_t i = 0;
+    while (i < s.size())
+    {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        char32_t cp = 0;
+        std::size_t extra = 0;
+        if (c < 0x80u)
+            cp = c;
+        else if ((c & 0xE0u) == 0xC0u)
+        {
+            cp = c & 0x1Fu;
+            extra = 1;
+        }
+        else if ((c & 0xF0u) == 0xE0u)
+        {
+            cp = c & 0x0Fu;
+            extra = 2;
+        }
+        else if ((c & 0xF8u) == 0xF0u)
+        {
+            cp = c & 0x07u;
+            extra = 3;
+        }
+        else
+        {
+            ++i; // stray byte: skip rather than guess
+            continue;
+        }
+        if (i + extra >= s.size())
+            break;
+        for (std::size_t k = 1; k <= extra; ++k)
+            cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3Fu);
+        out.push_back(cp);
+        i += extra + 1;
+    }
+    return out;
 }
 
 } // namespace
@@ -2320,6 +2397,19 @@ void App::select_reciter(std::size_t index)
     const bool was_playing =
         recitation_ != nullptr && (recitation_->state() == RecitationPlayer::State::kPlaying ||
                                    recitation_->state() == RecitationPlayer::State::kLoading);
+    // The resume verse is read BEFORE set_reciter: it stops the old stream
+    // and zeroes the player's target, so surah()/ayah() answer 0 after it
+    // (owner 2026-12-18: swapping reciters from the showcase stopped the
+    // recitation — play(0,0) loads nothing). The Mushaf cursor never moves
+    // behind the showcase, so there the resume rides the verse the
+    // recitation is actually on.
+    int surah = reading_.sura();
+    int ayah = reading_.aya();
+    if (screen_ == Screen::kShowcase && recitation_ != nullptr)
+    {
+        surah = recitation_->surah();
+        ayah = recitation_->ayah();
+    }
     std::string error;
     if (recitation_ != nullptr && !recitation_->set_reciter(rec, &error))
     {
@@ -2336,8 +2426,8 @@ void App::select_reciter(std::size_t index)
     hui::sys::log("[alquran] reciter -> %s", reciter_id_.c_str());
     if (was_playing)
     {
-        recitation_->play(reading_.sura(), reading_.aya());
-        prefetch_after(reading_.sura(), reading_.aya());
+        recitation_->play(surah, ayah);
+        prefetch_after(surah, ayah);
     }
 }
 
@@ -2737,6 +2827,78 @@ void App::poll_lang_job()
 
 // ---- the frame ----
 
+void App::set_logo_texture(std::uint32_t texture, int width, int height)
+{
+    logo_texture_ = texture;
+    logo_w_ = width;
+    logo_h_ = height;
+}
+
+// Pre-shape the next verse word by word (owner 2026-12-18: the whole-app
+// hitch at every verse boundary was the switch frame shaping the new verse's
+// words cold on both providers — a 160-210 ms frame). The shape caches are
+// keyed per logical run, so two words per frame during the CURRENT verse's
+// playback leave the switch frame a cache hit.
+void App::preshape_next_verse()
+{
+    if (recitation_ == nullptr)
+        return;
+    const RecitationPlayer::State rstate = recitation_->state();
+    if (rstate != RecitationPlayer::State::kPlaying && rstate != RecitationPlayer::State::kPaused &&
+        rstate != RecitationPlayer::State::kLoading)
+        return;
+    int ns = recitation_->surah();
+    int na = recitation_->ayah() + 1;
+    const SurahInfo *cur = db_.surah(ns);
+    if (cur != nullptr && na > cur->ayah_count)
+    {
+        ns += 1;
+        na = 1;
+    }
+    if (ns > 114)
+        return;
+    if (ns != preshape_sura_ || na != preshape_aya_)
+    {
+        preshape_sura_ = ns;
+        preshape_aya_ = na;
+        preshape_word_ = 0;
+        const AyahInfo *next = db_.ayah(ns, na);
+        preshape_run_ = next != nullptr ? utf8_to_u32(next->arabic) : std::u32string();
+    }
+    std::size_t pos = preshape_word_;
+    for (int k = 0; k < 2 && pos < preshape_run_.size(); ++k)
+    {
+        std::size_t end = pos;
+        while (end < preshape_run_.size() && preshape_run_[end] != U' ')
+            ++end;
+        if (end > pos)
+        {
+            const std::u32string word = preshape_run_.substr(pos, end - pos);
+            if (uthmani_ != nullptr)
+                uthmani_->shaped(word);
+            if (uthmani_showcase_ != nullptr)
+                uthmani_showcase_->shaped(word);
+        }
+        pos = end + 1;
+    }
+    preshape_word_ = pos;
+}
+
+long long App::dbg_rec_lock_us() const
+{
+    return recitation_ != nullptr ? recitation_->dbg_lock_us_.load() : 0;
+}
+
+long long App::dbg_rec_total_us() const
+{
+    return recitation_ != nullptr ? recitation_->dbg_total_us_.load() : 0;
+}
+
+long long App::dbg_video_publish_us() const
+{
+    return showcase_video_.dbg_publish_us_.load();
+}
+
 void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feedback)
 {
     using hui::Action;
@@ -2761,6 +2923,15 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         }
     }
     last_frame_us_ = now_us;
+
+    // Verse-boundary pre-shape: the NEXT verse's words go into both shape
+    // caches two at a time while this one plays, so the switch frame never
+    // pays for HarfBuzz cold (owner 2026-12-18 whole-app hitch).
+    const auto pre_t0 = std::chrono::steady_clock::now();
+    preshape_next_verse();
+    dbg_preshape_us_ = std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now() - pre_t0)
+                           .count();
 
     // An update that landed waits for the restart: prompt once, and its
     // button exits so the new build runs on the next launch.
@@ -3778,6 +3949,35 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
     }
     case Screen::kShowcase:
     {
+        // The reciter sheet floats over the showcase the way it floats over
+        // the Mushaf (owner 2026-12-18): R3 slides the list in from the
+        // right, an open drawer takes every input, and the recitation keeps
+        // ticking behind it as it does on every other screen.
+        if (reciter_sheet_.is_open())
+        {
+            hui::ui::Event sheet_event = reciter_sheet_.handle(input, feedback);
+            hui::ui::Event event = hui::ui::Event::none;
+            if (sheet_event == hui::ui::Event::none)
+                event = reciters_.handle(input, feedback);
+            if (event == hui::ui::Event::activated)
+            {
+                const int index = tag_of(reciters_.item(reciters_.focus()));
+                select_reciter(static_cast<std::size_t>(index >= 0 ? index : 0));
+                feedback.play(hui::audio::Cue::open);
+                close_reciter_sheet(feedback);
+            }
+            else if ((sheet_event == hui::ui::Event::cancelled ||
+                      event == hui::ui::Event::cancelled) &&
+                     event != hui::ui::Event::activated)
+            {
+                // Circle closed the sheet: the list stops owning the focus.
+                reciters_.set_active(false);
+            }
+            reciters_.update(dt);
+            if (recitation_ != nullptr)
+                recitation_->update(dt);
+            break;
+        }
         // The gate timer and the bar tick every frame (owner 2026-12-18):
         // the bar drains with the clip's bring-up; the gate gives up after
         // kShowcaseGateSeconds so a dead catalog never strands the screen.
@@ -3804,7 +4004,7 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                 input.is_pressed(Action::confirm) || input.is_pressed(Action::back) ||
                 input.is_pressed(Action::north) || input.is_pressed(Action::west) ||
                 input.is_pressed(Action::page_prev) || input.is_pressed(Action::page_next) ||
-                input.is_pressed(Action::menu);
+                input.is_pressed(Action::menu) || input.is_pressed(Action::r3);
             if (pressed_any || input.is_held(Action::north))
                 showcase_lock_hint_s_ = kShowcaseLockHintSeconds;
             else if (showcase_lock_hint_s_ > 0.0f)
@@ -3831,6 +4031,14 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
             showcase_locked_ = true;
             showcase_lock_hold_ = 0.0f;
             feedback.play(hui::audio::Cue::toggle);
+            break;
+        }
+        // R3 slides the reciter list in from the right, the way the Mushaf
+        // and the quick menu open it (owner 2026-12-18).
+        if (input.is_pressed(Action::r3))
+        {
+            open_reciter_sheet(feedback);
+            feedback.play(hui::audio::Cue::open);
             break;
         }
         // Cross plays or pauses the cursor verse; the recitation keeps
@@ -3905,11 +4113,34 @@ void App::draw(hui::ui::Canvas &canvas, float time)
     case Screen::kHome:
     {
         // One display title, risen and faded in over the first moments after
-        // launch; `time` is seconds since the frame loop started.
+        // launch; `time` is seconds since the frame loop started. Gold in
+        // both scripts (owner 2026-12-18: the plain white face read dull
+        // next to the Showcase) — the same stamp the chapter names wear,
+        // the Arabic word for Quran beside the Latin name.
         const float t = std::clamp(time / 0.7f, 0.0f, 1.0f);
         const float ease = 1.0f - std::pow(1.0f - t, 3.0f); // ease-out cubic
-        hui::ui::text(list, fonts_->display, "Noble Quran", kSafeMargin,
-                      196.0f + (1.0f - ease) * 28.0f, 76.0f, palette_.text.with_alpha(ease));
+        if (logo_texture_ != 0 && logo_w_ > 0 && logo_h_ > 0)
+        {
+            // Logo card in the title band (owner 2026-12-18): the bundled
+            // mark takes the place of the text title. The band ends where
+            // the home list starts (y=320), so the card fits inside it.
+            const float lh = 256.0f;
+            const float lw = lh * static_cast<float>(logo_w_) / static_cast<float>(logo_h_);
+            list.image(logo_texture_, {kSafeMargin, 48.0f, lw, lh}, {0.0f, 0.0f, 1.0f, 1.0f},
+                       hui::gfx::Color::rgb(0xffffff, ease));
+        }
+        else
+        {
+            const hui::gfx::Color gold = palette_.showcase_arabic.with_alpha(ease);
+            const float title_y = 196.0f + (1.0f - ease) * 28.0f;
+            draw_gold_text(list, fonts_->display, "Noble Quran", kSafeMargin, title_y, 76.0f,
+                           hui::gfx::Align::left, gold, ease);
+            const hui::ui::FontRef &title_ar_face =
+                showcase_font_ != nullptr ? *showcase_font_ : fonts_->regular;
+            const float latin_w = fonts_->display.font->measure("Noble Quran", 76.0f);
+            draw_gold_text(list, title_ar_face, "القرآن", kSafeMargin + latin_w + 36.0f, title_y,
+                           80.0f, hui::gfx::Align::left, gold, ease);
+        }
         home_.draw(canvas);
         // The legend for the Circle hold, in the same coloured glyph strip
         // the sheets use: the quick exit is discoverable without a manual.
@@ -4291,11 +4522,16 @@ void App::draw(hui::ui::Canvas &canvas, float time)
                 for (const std::string &word : words)
                 {
                     const float width = quran_face->measure(word, kShowcaseArSize);
-                    const hui::gfx::Color body = verse_word == current_word
-                                                     ? hui::gfx::Color::rgb(0xffe27a)
-                                                     : palette_.showcase_arabic;
-                    draw_gold_text(list, quran_font, word, pen, baseline, kShowcaseArSize,
-                                   hui::gfx::Align::right, body);
+                    const bool lit = verse_word == current_word;
+                    // Lit word: the pink-gold stamp (owner 2026-12-18); its
+                    // own shadow passes replace the old tight dark pass.
+                    // Unlit words keep the plain gold stamp.
+                    if (lit)
+                        draw_pink_gold_text(list, quran_font, word, pen, baseline, kShowcaseArSize,
+                                            hui::gfx::Align::right);
+                    else
+                        draw_gold_text(list, quran_font, word, pen, baseline, kShowcaseArSize,
+                                       hui::gfx::Align::right, palette_.showcase_arabic);
                     pen -= width + space_width;
                     ++verse_word;
                 }
@@ -4307,8 +4543,9 @@ void App::draw(hui::ui::Canvas &canvas, float time)
                 float tr_baseline = top + ar_h + kShowcaseVerseGap + kShowcaseTrLine * 0.78f;
                 for (const std::string &line : tr_lines)
                 {
-                    hui::ui::text(list, fonts_->regular, line, 960.0f, tr_baseline, kShowcaseTrSize,
-                                  palette_.translation, hui::gfx::Align::center);
+                    draw_shadowed_text(list, fonts_->regular, line, 960.0f, tr_baseline,
+                                       kShowcaseTrSize, hui::gfx::Align::center,
+                                       palette_.translation);
                     tr_baseline += kShowcaseTrLine;
                 }
             }
@@ -4320,50 +4557,26 @@ void App::draw(hui::ui::Canvas &canvas, float time)
                     surah->name_en + "  ·  " + to_text(surah->index) + ":" + to_text(showcase_aya_);
                 const float ty =
                     top + ar_h + (show_tr ? kShowcaseVerseGap + tr_h : 0.0f) + kShowcaseTitleGap;
-                hui::ui::text(list, fonts_->semibold, heading.c_str(), 960.0f, ty + 27.0f, 34.0f,
-                              palette_.text, hui::gfx::Align::center);
-                hui::ui::text(list, quran_font, surah->name_ar, 960.0f, ty + 67.0f, 30.0f,
-                              palette_.text_muted, hui::gfx::Align::center);
+                draw_shadowed_text(list, fonts_->semibold, heading, 960.0f, ty + 27.0f, 34.0f,
+                                   hui::gfx::Align::center, palette_.text);
+                draw_shadowed_text(list, quran_font, surah->name_ar, 960.0f, ty + 67.0f, 30.0f,
+                                   hui::gfx::Align::center, palette_.text_muted);
             }
         }
         else if (surah != nullptr && !showcase_locked_)
         {
             // No verse row (a bad cursor): the title still orients.
             const std::string heading = surah->name_en + "  ·  " + to_text(surah->index);
-            hui::ui::text(list, fonts_->semibold, heading.c_str(), 960.0f, 540.0f, 34.0f,
-                          palette_.text, hui::gfx::Align::center);
+            draw_shadowed_text(list, fonts_->semibold, heading, 960.0f, 540.0f, 34.0f,
+                               hui::gfx::Align::center, palette_.text);
         }
-        // The recitation's state at the foot and the hint strip — neither in
-        // lock mode: the owner's spec keeps the locked screen to the Quran,
-        // the translation and the video.
+        // The hint strip — not in lock mode: the owner's spec keeps the
+        // locked screen to the Quran, the translation and the video. The
+        // state badge that used to ride the foot went with the owner's ask
+        // (2026-12-18: "remove the 'Reciting' text from showcase"); the
+        // Cross hint below already carries play vs pause.
         if (!showcase_locked_)
         {
-            if (recitation_ != nullptr && recitation_->state() != RecitationPlayer::State::kIdle)
-            {
-                const char *state_label = "Fetching";
-                switch (recitation_->state())
-                {
-                case RecitationPlayer::State::kPlaying:
-                    state_label = "Reciting";
-                    break;
-                case RecitationPlayer::State::kPaused:
-                    state_label = "Paused";
-                    break;
-                case RecitationPlayer::State::kError:
-                    state_label = "Recitation unavailable";
-                    break;
-                case RecitationPlayer::State::kIdle:
-                case RecitationPlayer::State::kLoading:
-                    break;
-                }
-                std::string badge = state_label;
-                if (recitation_->repeat() == RecitationPlayer::Repeat::kAyah)
-                    badge += "  ·  repeat ayah";
-                else if (recitation_->repeat() == RecitationPlayer::Repeat::kSurah)
-                    badge += "  ·  repeat surah";
-                hui::ui::text(list, fonts_->regular, badge.c_str(), 960.0f, 940.0f, 21.0f,
-                              palette_.text_muted, hui::gfx::Align::center);
-            }
             // Cross carries the recitation's state (owner 2026-12-18): "Pause"
             // while it plays, "Play" when it does not. Prev/Next ride the
             // bumpers now (owner: "change the Prev / Next to LB and RB").
@@ -4374,10 +4587,11 @@ void App::draw(hui::ui::Canvas &canvas, float time)
                 {hui::ui::Button::l1, "Prev"},
                 {hui::ui::Button::r1, "Next"},
                 {hui::ui::Button::square, "Translation"},
+                {hui::ui::Button::right_stick, "Reciters"},
                 {hui::ui::Button::circle, "Back"},
                 {hui::ui::Button::triangle, "Lock"},
             };
-            draw_button_hints(canvas, {0.0f, 980.0f, 1920.0f, 70.0f}, hints, 6);
+            draw_button_hints(canvas, {0.0f, 980.0f, 1920.0f, 70.0f}, hints, 7);
         }
         else if (showcase_lock_hint_s_ > 0.0f)
         {

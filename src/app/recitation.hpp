@@ -300,6 +300,13 @@ class RecitationPlayer
     // Consumes end-of-verse notices on the frame thread.
     void update(float dt);
 
+    // Jitter forensics (owner 2026-12-18): how long the last update() spent
+    // waiting on mutex_ versus doing work inside it. The uniform 78/80 ms
+    // stall flood is only explicable as lock-wait or preemption; these two
+    // numbers tell them apart in the log.
+    std::atomic<long long> dbg_lock_us_{0};
+    std::atomic<long long> dbg_total_us_{0};
+
   private:
     struct Target
     {

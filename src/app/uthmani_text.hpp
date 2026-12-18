@@ -109,11 +109,16 @@ class UthmaniText : public hui::gfx::ComplexText
         hui::gfx::RunGlyph glyph;
     };
 
-    // The cell for one glyph of one face, rasterising and packing it first.
-    const Cell *cell(std::int8_t face, std::uint32_t glyph);
+  public:
     // The shaped run for a text run, cached: shaping is size-independent
     // (advances are em units) and the kit asks for the same lines every frame.
+    // Public so the app can pre-fill the cache for the upcoming verse (the
+    // owner's verse-boundary hitch fix); the glyph vector stays internal.
     const std::vector<ShapedGlyph> &shaped(std::u32string_view run);
+
+  private:
+    // The cell for one glyph of one face, rasterising and packing it first.
+    const Cell *cell(std::int8_t face, std::uint32_t glyph);
     // Packs one distance field into the atlas, growing it when full.
     bool place(const hui::gfx::GlyphField &field, Cell *cell);
     void grow();
