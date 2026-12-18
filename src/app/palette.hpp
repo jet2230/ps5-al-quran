@@ -28,6 +28,11 @@ struct ReadingPalette
     hui::gfx::Color translation{}; // the English beneath it
     hui::gfx::Color accent{};      // gold: markers, rules, the current verse
     hui::gfx::Color accent_soft{}; // the same gold, translucent
+    // The Showcase Quran (owner 2026-12-18): gold Amiri over the video. The
+    // showcase's backdrop is always the dimmed clip stream, so the gold is
+    // theme-invariant — the in-class default keeps every palette (presets,
+    // custom themes, anything built field-by-field) carrying it.
+    hui::gfx::Color showcase_arabic = hui::gfx::Color::rgb(0xd4af37);
     hui::gfx::Color marker_text{}; // the ayah number inside the marker
     hui::gfx::Color rule{};        // hairlines
     hui::gfx::Color downloaded{};  // the dot on a picker row whose pack is on the device

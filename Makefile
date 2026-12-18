@@ -56,6 +56,8 @@ RUNTIME_INPUTS := tools/rebuild-libc.sh \
 	$(wildcard tooling/native/runtime/*.txt)
 HOST_UNIT_TEST := build/tests/quran_tests
 HOST_UPDATE_TEST := build/tests/update/update_tests
+HOST_MP4_TEST := build/tests/mp4/mp4_tests
+HOST_SHOWCASE_TEST := build/tests/showcase/showcase_tests
 SQLITE_HOST_DIR := .deps/sqlite-host/sqlite-amalgamation-3510100
 SQLITE_HOST_OBJ := $(SQLITE_HOST_DIR)/sqlite3.o
 
@@ -78,10 +80,12 @@ test-deps:
 	@printf '%s\n' '==> [test-deps] Fetching the pinned host-only GoogleTest source'
 	@bash tools/setup-test-dependencies.sh >/dev/null
 
-test-unit: $(HOST_UNIT_TEST) $(HOST_UPDATE_TEST)
+test-unit: $(HOST_UNIT_TEST) $(HOST_UPDATE_TEST) $(HOST_MP4_TEST) $(HOST_SHOWCASE_TEST)
 	@printf '%s\n' '==> [test-unit] Running host-native GoogleTest application tests'
 	@$(HOST_UNIT_TEST) $(GTEST_ARGS)
 	@$(HOST_UPDATE_TEST) $(GTEST_ARGS)
+	@$(HOST_MP4_TEST) $(GTEST_ARGS)
+	@$(HOST_SHOWCASE_TEST) $(GTEST_ARGS)
 
 $(HOST_UNIT_TEST): tests/test_quran.cpp src/quran/db.cpp src/quran/db.hpp \
 		src/quran/user_store.cpp src/quran/user_store.hpp \
@@ -124,6 +128,45 @@ $(HOST_UPDATE_TEST): tests/test_update.cpp src/app/update_info.cpp src/app/updat
 			src/app/languages.cpp src/app/sync_pack.cpp src/app/zip_extract.cpp \
 			$(@D)/gtest-all.o \
 			$(HOST_TEST_LDFLAGS) -lz -o $@
+
+# The Showcase clip demuxer gets its own host binary: pure box-walking over
+# a memory reader, no SQLite, no UI kit, no network.
+$(HOST_MP4_TEST): tests/test_mp4_stream.cpp src/media/mp4_stream.cpp src/media/mp4_stream.hpp \
+		tools/setup-test-dependencies.sh | test-deps
+	@printf '%s\n' '==> [test-unit] Compiling the clip demuxer host tests'
+	@mkdir -p -- $(@D)
+	@gtest=$$(bash tools/setup-test-dependencies.sh); \
+		$(HOST_CXX) -std=c++20 -O2 -pthread \
+			-isystem "$$gtest/googletest/include" -I"$$gtest/googletest" \
+			-c "$$gtest/googletest/src/gtest-all.cc" -o $(@D)/gtest-all.o; \
+		$(HOST_CXX) $(HOST_TEST_CXXFLAGS) -pthread -Isrc \
+			-isystem "$$gtest/googletest/include" \
+			tests/test_mp4_stream.cpp src/media/mp4_stream.cpp \
+			$(@D)/gtest-all.o \
+			$(HOST_TEST_LDFLAGS) -o $@
+
+# The showcase media tests are pure too: the Annex-B rewrite, the catalog
+# reader, the NV12 converter and the extradata extraction all run on synthetic
+# bitstreams with no console, no network and no UI kit.
+$(HOST_SHOWCASE_TEST): tests/test_showcase_media.cpp \
+		src/media/annexb.cpp src/media/annexb.hpp \
+		src/media/clip_catalog.cpp src/media/clip_catalog.hpp \
+		src/media/nv12_convert.cpp src/media/nv12_convert.hpp \
+		src/media/mp4_stream.cpp src/media/mp4_stream.hpp \
+		tools/setup-test-dependencies.sh | test-deps
+	@printf '%s\n' '==> [test-unit] Compiling the showcase media host tests'
+	@mkdir -p -- $(@D)
+	@gtest=$$(bash tools/setup-test-dependencies.sh); \
+		$(HOST_CXX) -std=c++20 -O2 -pthread \
+			-isystem "$$gtest/googletest/include" -I"$$gtest/googletest" \
+			-c "$$gtest/googletest/src/gtest-all.cc" -o $(@D)/gtest-all.o; \
+		$(HOST_CXX) $(HOST_TEST_CXXFLAGS) -pthread -Isrc \
+			-isystem "$$gtest/googletest/include" \
+			tests/test_showcase_media.cpp src/media/annexb.cpp \
+			src/media/clip_catalog.cpp src/media/nv12_convert.cpp \
+			src/media/mp4_stream.cpp \
+			$(@D)/gtest-all.o \
+			$(HOST_TEST_LDFLAGS) -o $@
 
 # The SQLite amalgamation is host-only: compiled as C, without the app's
 # strict C++ warning policy. The source zip is fetched by the pinned

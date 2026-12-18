@@ -101,6 +101,18 @@ int main()
     display_font.set_fallback(&noto_fallback, noto_fallback_ref.texture);
     mono.set_fallback(&noto_fallback, noto_fallback_ref.texture);
 
+    // The Showcase Quran's own face (owner 2026-12-18): a second copy of the
+    // base (Inter) font whose complex shaper App::init replaces with the
+    // Amiri provider, so the Showcase verse draws in Amiri while the Mushaf
+    // keeps Hafs. Non-fatal: a failed second load just leaves the Showcase on
+    // the shared Hafs stack.
+    hui::gfx::Font showcase_base;
+    hui::ui::FontRef showcase_font;
+    const bool showcase_font_ok =
+        load_font(renderer, "inter-regular.huifont", &showcase_base, &showcase_font);
+    if (!showcase_font_ok)
+        hui::sys::log("[alquran] showcase font face unavailable — Hafs carries the Showcase");
+
     // Arabic comes from the bundled Uthmani face (KFGQPC HafsEx1) through
     // the app's ComplexText provider, which App::init wires onto every
     // font; the console's own fonts cover nothing the provider lacks.
@@ -121,7 +133,7 @@ int main()
     alquran::App app;
     std::string error;
     if (!app.init(std::string(kAssets) + "/quran.db", std::string(kDataRoot) + "/user.db", &fonts,
-                  &mixer, &error))
+                  &mixer, &error, showcase_font_ok ? &showcase_font : nullptr))
     {
         hui::sys::log("[alquran] fatal: %s", error.c_str());
         hui::sys::park();

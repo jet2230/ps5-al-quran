@@ -9,6 +9,7 @@
 #include "app/palette.hpp"
 #include "app/reading.hpp"
 #include "app/recitation.hpp"
+#include "app/showcase_video.hpp"
 #include "app/sync_pack.hpp"
 #include "app/themes.hpp"
 #include "app/updater.hpp"
@@ -55,7 +56,8 @@ class App
     // Opens the bundled Quran database and the reader's store, applies the
     // saved preferences and builds every screen. *error says what failed.
     bool init(const std::string &db_path, const std::string &store_path,
-              const hui::ui::Fonts *fonts, hui::audio::Mixer *mixer, std::string *error);
+              const hui::ui::Fonts *fonts, hui::audio::Mixer *mixer, std::string *error,
+              hui::ui::FontRef *showcase_font = nullptr);
 
     void update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feedback);
     void draw(hui::ui::Canvas &canvas, float time);
@@ -83,6 +85,12 @@ class App
         kLanguages,
         kThemes,
         kThemeCustom,
+        // The showcase (owner 2026-12-17): the Quran recited verse by
+        // verse over a cinematic backdrop, with the translation shown
+        // underneath by default. The video layer lands with the M1
+        // decode port; until then the screen carries the recitation and
+        // the verse text over the themed backdrop.
+        kShowcase,
     };
 
     // ---- navigation ----
@@ -104,6 +112,18 @@ class App
     // walks curated swatches and every step repaints live.
     void show_themes();
     void show_theme_custom();
+    // The showcase screen (owner 2026-12-17: "where is the showcase
+    // setting, it should be a option on the main menu"). It keeps its own
+    // verse cursor — the Mushaf never moves behind it — and reuses the
+    // one RecitationPlayer: Cross plays/pauses, L2/R2 step verses,
+    // Square toggles the translation, Circle leaves.
+    void show_showcase();
+    void showcase_step(int dir);
+    // The showcase's draining loading bar (owner 2026-12-18: "decreases in
+    // length to indicate the loading of the next bg video"): full when the
+    // clip's bring-up starts, empty when its first frame lands. Centred on
+    // the entry gate, a thin strip over the frozen frame between clips.
+    void draw_showcase_loading_bar(hui::ui::Canvas &canvas, float y);
     // The quick-menu route: the theme list as a right-edge drawer over the
     // LIVE Mushaf, the way the reciter and language pickers keep the Quran
     // view behind them. Walking the list paints each theme on the real view
@@ -429,6 +449,47 @@ class App
     // player's persisted cursor keeps meaning the same verse.
     std::vector<std::pair<int, int>> bulk_verses_;
     const std::vector<std::pair<int, int>> &bulk_verses();
+    // ---- showcase (owner 2026-12-17) ----
+    // The showcase's own verse cursor: advance_recitation() branches on
+    // screen_ so the Mushaf never moves behind the showcase, and the
+    // overlay reads these instead of reading_.sura()/aya().
+    int showcase_sura_ = 1;
+    int showcase_aya_ = 1;
+    // Whether the translation shows under the verse. The owner's spec:
+    // shown by default, with a hide option (Square); persisted like the
+    // other reading settings.
+    bool showcase_translation_ = true;
+    // The video backdrop behind the showcase (owner 2026-12-17: "yes of
+    // course, thats the whole of this feature"): streams a clip over HTTP
+    // range requests and decodes it on the hardware videodec2 on its own
+    // worker thread. init() failing (no catalog) leaves the themed gradient
+    // carrying the screen, exactly as before the feature.
+    ShowcaseVideo showcase_video_;
+    // ---- showcase loading gate + lock (owner 2026-12-18) ----
+    // The entry gate: nothing but the loading bar until the clip's first
+    // frame is ready (or the gate times out, so a dead catalog never strands
+    // the screen). showcase_video_seen_ latches past the first frame, after
+    // which the same bar rides the foot as the between-clips transition.
+    bool showcase_video_ok_ = false;   // the catalog initialised at launch
+    bool showcase_video_seen_ = false; // a frame has arrived this visit
+    float showcase_load_s_ = 0.0f;     // seconds on the gate, for the timeout
+    // Triangle lock (owner 2026-12-18): a tap locks the screen — every button
+    // dead but the Triangle hold that releases it after one second — and the
+    // display drops to the Quran (and the translation, when it shows) over
+    // the video. No lock survives the trip home. showcase_lock_hint_s_ counts
+    // down from the last pad press: while it is positive the locked screen
+    // shows the corner unlock hint (owner 2026-12-18).
+    bool showcase_locked_ = false;
+    float showcase_lock_hold_ = 0.0f;
+    float showcase_lock_hint_s_ = 0.0f;
+    // The bar itself, themed with the app.
+    hui::ui::ProgressBar showcase_bar_;
+    // The Showcase Quran's own typography (owner 2026-12-18): Amiri through
+    // a dedicated provider on a dedicated base font (main.cpp's second Inter
+    // load), gold through the palette. Null when the face is missing — the
+    // Showcase then draws with the shared Hafs stack.
+    std::unique_ptr<UthmaniText> uthmani_showcase_;
+    const hui::ui::FontRef *showcase_font_ = nullptr;
 };
 
 } // namespace alquran

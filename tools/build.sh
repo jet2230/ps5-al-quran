@@ -287,6 +287,22 @@ PS5_PAYLOAD_SDK="$sdk_root" sh "$root/tooling/prospero-clang18" \
     -o "$audiodec_link_stub" "$audiodec_link_object"
 builder_stub_args+=(--stub "$audiodec_link_stub")
 link_imports+=("$audiodec_link_stub")
+
+# Videodec2 follows the same pattern for the Showcase backdrop's hardware
+# decode (the ported sceVideodec2 layer under src/media): the sysmodule is
+# absent from the public SDK stub directory, the ten export names come from
+# the facade's symbol table, and the NIDs resolve at run time. No
+# --wrap=sceSysmoduleLoadModule and no APP_RUNTIME_MODULES entry: empty is
+# deliberate, the recitation audio proves the auto-load pattern on this title.
+videodec2_link_object="$build/import-stubs/libSceVideodec2.o"
+videodec2_link_stub="$build/import-stubs/libSceVideodec2.so"
+PS5_PAYLOAD_SDK="$sdk_root" sh "$root/tooling/prospero-clang18" \
+    -std=c++20 -O2 -Wall -Wextra -fno-exceptions -fno-rtti -fPIC \
+    -c "$native/prospero_radio_import_stub_videodec2.cpp" -o "$videodec2_link_object"
+"$sdk_root/bin/prospero-lld" --shared -soname libSceVideodec2.sprx \
+    -o "$videodec2_link_stub" "$videodec2_link_object"
+builder_stub_args+=(--stub "$videodec2_link_stub")
+link_imports+=("$videodec2_link_stub")
 link_inputs+=("${link_imports[@]}")
 if (( ${#pacbrew_libs[@]} > 0 )); then
     link_inputs+=(--start-group "${pacbrew_libs[@]}" --end-group)

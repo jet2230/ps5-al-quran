@@ -171,6 +171,19 @@ int __wrap_sceSystemServiceHideSplashScreen(void)
     return hui_splash_released ? __real_sceSystemServiceHideSplashScreen() : 0;
 }
 
+/* The build wraps the sysmodule loader family (--wrap=sceSysmoduleLoadModule,
+ * build.sh) so module loads are intercepted app-side. libSceVideodec2 (the
+ * game-process sysmodule, id 207) is NOT auto-loaded from the eboot's module
+ * metadata: until it is loaded the ten sceVideodec2 imports stay null and the
+ * first decoder call jumps to address 0 (the RIP=0 crash on the Showcase
+ * screen). Forward to the real loader — the idempotent call in vdec_native.cpp
+ * brings the module up before any decode, exactly as EVO's probe does. */
+extern int __real_sceSysmoduleLoadModule(uint16_t id);
+int __wrap_sceSysmoduleLoadModule(uint16_t id)
+{
+    return __real_sceSysmoduleLoadModule(id);
+}
+
 void openlog(const char *identifier, int option, int facility)
 {
     (void)identifier;

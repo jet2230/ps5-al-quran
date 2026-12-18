@@ -36,6 +36,33 @@ constexpr float kTriangleHoldSeconds = 0.6f;
 // Circle held on the main screen: longer than the triangle hold, because a
 // slip of the thumb on the root screen should never end the app.
 constexpr float kBackHoldSeconds = 1.2f;
+// The showcase gate (owner 2026-12-18): the entry loading bar gives up after
+// this long and lets the verse carry over the gradient anyway — a dead
+// catalog must not strand the screen on a bar.
+constexpr float kShowcaseGateSeconds = 25.0f;
+// The showcase lock (owner 2026-12-18): Triangle held this long releases the
+// lock; a tap locks. The owner shortened the hold from two seconds to one the
+// same day ("make the unlock procedure 1sec rather than 2 secs").
+constexpr float kShowcaseUnlockSeconds = 1.0f;
+// How long the unlock hint stays on after a pad press while locked (owner
+// 2026-12-18): the locked display stays clean otherwise.
+constexpr float kShowcaseLockHintSeconds = 3.0f;
+// The showcase verse stack (owner 2026-12-18): the Arabic and the translation
+// tight together, centred a touch below the middle (the hint strip owns the
+// foot), the title beneath them. Long verses clip at the line caps — the
+// Mushaf is where the whole text lives.
+constexpr float kShowcaseArSize = 52.0f;
+constexpr float kShowcaseArLine = 86.0f;
+constexpr float kShowcaseArWidth = 1560.0f;
+constexpr int kShowcaseMaxArLines = 6;
+constexpr float kShowcaseTrSize = 28.0f;
+constexpr float kShowcaseTrLine = 42.0f;
+constexpr float kShowcaseTrWidth = 1400.0f;
+constexpr int kShowcaseMaxTrLines = 5;
+constexpr float kShowcaseCentreY = 560.0f;
+constexpr float kShowcaseVerseGap = 40.0f;
+constexpr float kShowcaseTitleGap = 44.0f;
+constexpr float kShowcaseTitleBlock = 96.0f; // the two title lines, stacked
 // The language quick filter's list ends above the on-screen keyboard, at the
 // same line on the standalone screen and the quick sheet (the keyboard sits
 // at y626 on both).
@@ -124,10 +151,70 @@ bool file_exists(const std::string &path)
     return stat(path.c_str(), &info) == 0;
 }
 
+// The words of one wrapped line — the showcase's copy of the Mushaf's helper
+// (reading.cpp keeps its own): the wrap only breaks at spaces, so a line's
+// words are whole and splitting on the space is exact; the verse-global word
+// index the highlight needs is the running sum of these counts across the
+// verse's lines.
+std::vector<std::string> split_line_words(const std::string &line)
+{
+    std::vector<std::string> words;
+    std::size_t start = 0;
+    while (start <= line.size())
+    {
+        const std::size_t space = line.find(' ', start);
+        const std::size_t end = space == std::string::npos ? line.size() : space;
+        if (end > start)
+            words.push_back(line.substr(start, end - start));
+        if (space == std::string::npos)
+            break;
+        start = space + 1;
+    }
+    return words;
+}
+
+std::size_t word_count(const std::string &line)
+{
+    std::size_t count = 0;
+    bool in_word = false;
+    for (const char c : line)
+    {
+        if (c == ' ')
+            in_word = false;
+        else if (!in_word)
+        {
+            in_word = true;
+            ++count;
+        }
+    }
+    return count;
+}
+
+// The Showcase Quran's gold material (owner 2026-12-18: "the font just looks
+// yellow, you need to give it that golden look" — warm, lustrous, radiant).
+// A flat gold fill reads as yellow; stamped metal comes from stacked draws:
+// a deep bronze shadow for depth, a warm base stop peeking one pixel below
+// the body, the pale sheen rim on the top-left where the light catches the
+// letters, and the palette-gold body on top. Four draws per line — the
+// Showcase draws a handful of lines, so the cost is nothing beside the video
+// upload the frame already carries.
+void draw_gold_text(hui::gfx::DrawList &list, const hui::ui::FontRef &font, const std::string &text,
+                    float x, float y, float size, hui::gfx::Align align, hui::gfx::Color body)
+{
+    const hui::gfx::Color shadow = hui::gfx::Color::rgb(0x1c1303, 0.60f);
+    const hui::gfx::Color base = hui::gfx::Color::rgb(0xa9770e);
+    const hui::gfx::Color sheen = hui::gfx::Color::rgb(0xfaeec2);
+    hui::ui::text(list, font, text, x + 2.0f, y + 2.0f, size, shadow, align);
+    hui::ui::text(list, font, text, x, y + 1.0f, size, base, align);
+    hui::ui::text(list, font, text, x - 1.0f, y - 1.0f, size, sheen, align);
+    hui::ui::text(list, font, text, x, y, size, body, align);
+}
+
 } // namespace
 
 bool App::init(const std::string &db_path, const std::string &store_path,
-               const hui::ui::Fonts *fonts, hui::audio::Mixer *mixer, std::string *error)
+               const hui::ui::Fonts *fonts, hui::audio::Mixer *mixer, std::string *error,
+               hui::ui::FontRef *showcase_font)
 {
     fonts_ = fonts;
     // The About row shows the build this app is running: the packaged
@@ -204,6 +291,27 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     for (const hui::ui::FontRef *ref :
          {&fonts->regular, &fonts->semibold, &fonts->display, &fonts->mono})
         ref->font->set_complex(uthmani_.get());
+    // The Showcase Quran wears Amiri (owner 2026-12-18): a second provider on
+    // the Amiri face, attached to the Showcase's own base font, so the
+    // Showcase verse draws in Amiri while the Mushaf keeps Hafs. A missing
+    // face or base font just leaves the Showcase on the shared stack.
+    if (showcase_font != nullptr && showcase_font->font != nullptr)
+    {
+        auto amiri = std::make_unique<UthmaniText>();
+        std::string amiri_error;
+        if (amiri->init("/app0/assets/fonts/Amiri font/Amiri-Regular.ttf", &amiri_error))
+        {
+            showcase_font->font->set_complex(amiri.get());
+            uthmani_showcase_ = std::move(amiri);
+            showcase_font_ = showcase_font;
+            hui::sys::log("[alquran] showcase Quran face: Amiri");
+        }
+        else
+        {
+            hui::sys::log("[alquran] showcase Amiri face unavailable (%s) — Hafs carries",
+                          amiri_error.c_str());
+        }
+    }
 
     load_settings();
     apply_settings();
@@ -271,6 +379,17 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     // before the player streams anything new (owner request 2026-12-16).
     if (recitation_ != nullptr && !audio_keep_cache_)
         purge_recitation_cache();
+    // The showcase video backdrop (owner 2026-12-17: "yes of course, thats
+    // the whole of this feature"): loads the bundled clip catalog and starts
+    // its worker. A missing or unparseable catalog just logs once — the
+    // themed gradient keeps carrying the screen, as it always did.
+    {
+        std::string video_error;
+        if (showcase_video_.init(&video_error))
+            showcase_video_ok_ = true;
+        else
+            hui::sys::log("[alquran] showcase video disabled: %s", video_error.c_str());
+    }
     // Bulk downloads that died mid-flight (power cut, title closed) resume
     // on their own: the player re-queues every reciter whose cursor file
     // says "running", the cached verses are skipped, and the rest continues
@@ -471,6 +590,9 @@ void App::load_settings()
     reading_settings_.translation_size =
         translation.empty() ? 26.0f : static_cast<float>(std::atof(translation.c_str()));
     reading_settings_.reduced_motion = store_.get_setting("reduced_motion", "0") != "0";
+    // The showcase translation: shown by default (owner 2026-12-17 spec),
+    // hideable with Square and persisted.
+    showcase_translation_ = store_.get_setting("showcase_translation", "1") != "0";
     reciter_id_ = store_.get_setting("reciter", "yasser");
     translation_lang_ = store_.get_setting("translation_lang", "");
     translation_lang_label_ = store_.get_setting("translation_lang_label", "");
@@ -538,6 +660,11 @@ void App::apply_settings()
     audio_bulk_progress_.style.theme = theme_;
     audio_bulk_progress_.style.placement = hui::ui::LabelPlacement::none;
     audio_bulk_progress_.style.height = 8.0f;
+    // The showcase loading bar: the same treatment — no label, a thin fill,
+    // the app's theme carrying its colours (owner 2026-12-18).
+    showcase_bar_.style.theme = theme_;
+    showcase_bar_.style.placement = hui::ui::LabelPlacement::none;
+    showcase_bar_.style.height = 10.0f;
     restart_dialog_.style.theme = theme_;
     update_dialog_.style.theme = theme_;
     lang_delete_dialog_.style.theme = theme_;
@@ -907,6 +1034,92 @@ void App::show_theme_custom()
     theme_custom_.enter();
 }
 
+// The showcase (owner 2026-12-17: "where is the showcase setting, it should
+// be a option on the main menu"). The cursor opens where the recitation
+// already is, or at the reader's saved place when the player is idle — and
+// because this screen IS a playback screen (the owner opened it to recite),
+// an idle player starts on the cursor verse. The one place navigation may
+// start audio; everywhere else the standing rule holds. The video backdrop
+// starts with it (owner 2026-12-17: "yes of course, thats the whole of this
+// feature") — ambient, not synced to the recitation; when it fails the
+// themed gradient carries the screen.
+void App::show_showcase()
+{
+    if (recitation_ != nullptr && recitation_->state() != RecitationPlayer::State::kIdle)
+    {
+        showcase_sura_ = recitation_->surah();
+        showcase_aya_ = recitation_->ayah();
+    }
+    else
+    {
+        showcase_sura_ = store_.last_sura();
+        showcase_aya_ = store_.last_aya();
+    }
+    return_screen_ = screen_;
+    screen_ = Screen::kShowcase;
+    // The loading gate and the lock reset with the visit (owner 2026-12-18):
+    // every entry shows the bar until the first frame, and no lock survives
+    // the trip home.
+    showcase_video_seen_ = false;
+    showcase_load_s_ = 0.0f;
+    showcase_locked_ = false;
+    showcase_lock_hold_ = 0.0f;
+    showcase_lock_hint_s_ = 0.0f;
+    showcase_video_.start();
+    if (recitation_ != nullptr && recitation_->state() == RecitationPlayer::State::kIdle)
+    {
+        recitation_->play(showcase_sura_, showcase_aya_);
+        prefetch_after(showcase_sura_, showcase_aya_);
+    }
+}
+
+// One verse step of the showcase cursor, in the mushaf's global order,
+// clamped at the ends. Playback follows the cursor the way the Mushaf's
+// navigation does: a running recitation restarts on the new verse, a paused
+// one stops outright, an idle one stays silent.
+void App::showcase_step(int dir)
+{
+    const AyahInfo *current = db_.ayah(showcase_sura_, showcase_aya_);
+    if (current == nullptr)
+        return;
+    const int global = current->global + dir;
+    if (global < 1 || global > static_cast<int>(db_.ayahs().size()))
+        return;
+    const AyahInfo *next = db_.ayah_at_global(global);
+    if (next == nullptr)
+        return;
+    showcase_sura_ = next->sura;
+    showcase_aya_ = next->aya;
+    if (recitation_ != nullptr)
+    {
+        const RecitationPlayer::State state = recitation_->state();
+        if (state == RecitationPlayer::State::kPlaying ||
+            state == RecitationPlayer::State::kLoading)
+        {
+            recitation_->play(showcase_sura_, showcase_aya_);
+            prefetch_after(showcase_sura_, showcase_aya_);
+        }
+        else if (state == RecitationPlayer::State::kPaused)
+        {
+            recitation_->stop();
+        }
+    }
+}
+
+// The showcase's draining loading bar (owner 2026-12-18: "decreases in
+// length to indicate the loading of the next bg video"): the fill is what
+// REMAINS of the bring-up — full when the clip's fetch starts, empty when its
+// first frame lands — so the bar visibly decreases in length as the next
+// background video loads. The kit eases the fill, so the worker's milestones
+// step it down and the first frame empties it for good.
+void App::draw_showcase_loading_bar(hui::ui::Canvas &canvas, float y)
+{
+    const float remaining = 1.0f - showcase_video_.load_progress();
+    showcase_bar_.set_bounds({660.0f, y, 600.0f, 10.0f});
+    showcase_bar_.set_value(remaining);
+    showcase_bar_.draw(canvas);
+}
+
 void App::rebuild_theme_custom()
 {
     // One row per colour slot. The value is the swatch's name; the leading
@@ -1113,12 +1326,18 @@ void App::rebuild_home()
     items.push_back({"Bookmarks",
                      to_text(static_cast<int>(store_.bookmarks().size())) + " saved verses", "", "",
                      kNoSwatch, true, false, false, 3});
+    // The showcase (owner 2026-12-17: "where is the showcase setting, it
+    // should be a option on the main menu"): the Quran recited verse by
+    // verse over a cinematic backdrop. The video layer lands with the M1
+    // decode port; until then the row opens the recitation screen.
+    items.push_back({"Showcase", "Recite verse by verse over a backdrop", "", "", kNoSwatch, true,
+                     false, false, 4});
     items.push_back(
-        {"Settings", "Theme, text sizes, translation", "", "", kNoSwatch, true, false, false, 4});
+        {"Settings", "Theme, text sizes, translation", "", "", kNoSwatch, true, false, false, 5});
     // Quit exits the app — it opens nothing, so unlike every row above it
     // carries no chevron (the kit's chevron means "this opens something";
     // the original Settings Quit row was deliberately chevron-free too).
-    items.push_back({"Quit", "Exit Noble Quran", "", "", kNoSwatch, false, false, false, 5});
+    items.push_back({"Quit", "Exit Noble Quran", "", "", kNoSwatch, false, false, false, 6});
     home_.set_items(items);
 }
 
@@ -2702,13 +2921,20 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                 show_bookmarks();
                 feedback.play(hui::audio::Cue::open);
                 break;
+            case 4:
+                show_showcase();
+                feedback.play(hui::audio::Cue::open);
+                break;
             case 5:
+                show_settings();
+                feedback.play(hui::audio::Cue::open);
+                break;
+            case 6:
                 // Quit lives on the main menu: leave the app. The O button
                 // no longer quits anywhere.
                 hui::sys::quit(); // [[noreturn]]
             default:
-                show_settings();
-                feedback.play(hui::audio::Cue::open);
+                feedback.play(hui::audio::Cue::error);
                 break;
             }
         }
@@ -3550,12 +3776,119 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         search_keyboard_.update(dt);
         break;
     }
+    case Screen::kShowcase:
+    {
+        // The gate timer and the bar tick every frame (owner 2026-12-18):
+        // the bar drains with the clip's bring-up; the gate gives up after
+        // kShowcaseGateSeconds so a dead catalog never strands the screen.
+        if (!showcase_video_seen_)
+            showcase_load_s_ += dt;
+        showcase_bar_.update(dt);
+        // The recitation keeps ticking underneath everything, lock or no
+        // lock: the verse the highlight follows must keep advancing.
+        if (recitation_ != nullptr)
+            recitation_->update(dt);
+        // Triangle lock (owner 2026-12-18): a tap locks the screen — every
+        // button dead but the Triangle hold that releases it after one
+        // second. The hold counts from the lock itself, so one long press
+        // locks and then unlocks; a tap stays locked until the hold.
+        if (showcase_locked_)
+        {
+            // Any pad press (or the Triangle hold itself) re-arms the unlock
+            // hint for a few seconds (owner 2026-12-18): the locked display
+            // stays clean otherwise, but a button that does nothing should
+            // still tell the owner how to get out.
+            const bool pressed_any =
+                input.is_pressed(Action::up) || input.is_pressed(Action::down) ||
+                input.is_pressed(Action::left) || input.is_pressed(Action::right) ||
+                input.is_pressed(Action::confirm) || input.is_pressed(Action::back) ||
+                input.is_pressed(Action::north) || input.is_pressed(Action::west) ||
+                input.is_pressed(Action::page_prev) || input.is_pressed(Action::page_next) ||
+                input.is_pressed(Action::menu);
+            if (pressed_any || input.is_held(Action::north))
+                showcase_lock_hint_s_ = kShowcaseLockHintSeconds;
+            else if (showcase_lock_hint_s_ > 0.0f)
+                showcase_lock_hint_s_ -= dt;
+            if (input.is_held(Action::north))
+            {
+                showcase_lock_hold_ += dt;
+                if (showcase_lock_hold_ >= kShowcaseUnlockSeconds)
+                {
+                    showcase_locked_ = false;
+                    showcase_lock_hold_ = 0.0f;
+                    showcase_lock_hint_s_ = 0.0f;
+                    feedback.play(hui::audio::Cue::toggle);
+                }
+            }
+            else
+            {
+                showcase_lock_hold_ = 0.0f;
+            }
+            break;
+        }
+        if (input.is_pressed(Action::north))
+        {
+            showcase_locked_ = true;
+            showcase_lock_hold_ = 0.0f;
+            feedback.play(hui::audio::Cue::toggle);
+            break;
+        }
+        // Cross plays or pauses the cursor verse; the recitation keeps
+        // advancing on its own, and the overlay follows it through
+        // advance_recitation's showcase branch (the Mushaf never moves).
+        if (recitation_ != nullptr)
+        {
+            if (input.is_pressed(Action::confirm))
+            {
+                recitation_->toggle(showcase_sura_, showcase_aya_);
+                feedback.play(hui::audio::Cue::toggle);
+            }
+        }
+        // L1/R1 step a verse (owner 2026-12-18: the bumpers, not the
+        // triggers), clamped at the ends of the mushaf.
+        if (input.is_pressed(Action::page_prev))
+        {
+            showcase_step(-1);
+            feedback.play(hui::audio::Cue::tick);
+        }
+        if (input.is_pressed(Action::page_next))
+        {
+            showcase_step(1);
+            feedback.play(hui::audio::Cue::tick);
+        }
+        // Square toggles the translation under the verse (owner's spec:
+        // shown by default, hideable), persisted like the other settings.
+        if (input.is_pressed(Action::west))
+        {
+            showcase_translation_ = !showcase_translation_;
+            store_.set_setting("showcase_translation", showcase_translation_ ? "1" : "0");
+            feedback.play(hui::audio::Cue::toggle);
+        }
+        if (input.is_pressed(Action::back))
+        {
+            // Leaving stops the recitation — the home screen does not tick
+            // the player, so a running verse would stall mid-air. The video
+            // backdrop stops with it (the worker parks at its next boundary).
+            if (recitation_ != nullptr)
+                recitation_->stop();
+            showcase_video_.stop();
+            screen_ = Screen::kHome;
+            rebuild_home();
+            home_.set_active(true);
+            home_.set_focus(0);
+            home_.enter();
+            feedback.play(hui::audio::Cue::back);
+        }
+        break;
+    }
     }
 
     // Options on any list screen opens the settings; on the reading screen
-    // the case above opened the quick-settings sheet instead.
+    // the case above opened the quick-settings sheet instead. The showcase
+    // keeps Options to itself: detouring to Settings would leave a running
+    // recitation unticked (Settings does not advance it), stalling the verse.
     if (screen_ != Screen::kReading && screen_ != Screen::kSettings && screen_ != Screen::kSearch &&
-        input.is_pressed(Action::menu))
+        screen_ != Screen::kShowcase && input.is_pressed(Action::menu))
     {
         show_settings();
         feedback.play(hui::audio::Cue::open);
@@ -3835,6 +4168,238 @@ void App::draw(hui::ui::Canvas &canvas, float time)
             search_keyboard_.draw(canvas);
         break;
     }
+    case Screen::kShowcase:
+    {
+        // The showcase (owner 2026-12-17, reworked 2026-12-18): one verse at
+        // a time, recited, over the streaming video backdrop. The entry gate:
+        // nothing but the loading bar until the clip's first frame is ready
+        // (or the gate times out, so a dead catalog never strands the screen).
+        // After the first frame the same bar rides the foot as the between-
+        // clips transition, draining with the next clip's bring-up.
+        const bool video_ready = showcase_video_.clip_ready();
+        if (video_ready)
+            showcase_video_seen_ = true;
+        if (showcase_video_ok_ && !showcase_video_seen_ && showcase_load_s_ < kShowcaseGateSeconds)
+        {
+            draw_showcase_loading_bar(canvas, 540.0f);
+            hui::ui::text(list, fonts_->regular, "Loading background", 960.0f, 588.0f, 24.0f,
+                          palette_.text_muted, hui::gfx::Align::center);
+            break;
+        }
+        showcase_video_.draw(list);
+        const AyahInfo *verse = db_.ayah(showcase_sura_, showcase_aya_);
+        const SurahInfo *surah = db_.surah(showcase_sura_);
+        // The Quran face: Amiri through its own provider when the face loaded
+        // (owner 2026-12-18), the shared Hafs stack otherwise.
+        const hui::ui::FontRef &quran_font =
+            showcase_font_ != nullptr ? *showcase_font_ : fonts_->regular;
+        const hui::gfx::Font *quran_face = quran_font.font;
+        if (verse != nullptr)
+        {
+            // Word-level highlight (owner 2026-12-18): the Mushaf's own
+            // pipeline — measured spans when the sync pack carries the verse,
+            // the duration-weighted estimate otherwise.
+            const RecitationPlayer::State rstate =
+                recitation_ != nullptr ? recitation_->state() : RecitationPlayer::State::kIdle;
+            const bool live = rstate == RecitationPlayer::State::kPlaying ||
+                              rstate == RecitationPlayer::State::kLoading ||
+                              rstate == RecitationPlayer::State::kPaused;
+            const bool highlight_on = recitation_ != nullptr && live &&
+                                      recitation_->surah() == showcase_sura_ &&
+                                      recitation_->ayah() == showcase_aya_;
+            const SyncVerse *timing = nullptr;
+            SyncVerse duration_only;
+            if (highlight_on)
+            {
+                if (sync_pack_ != nullptr)
+                    timing = sync_pack_->find(verse_key(showcase_sura_, showcase_aya_));
+                if (timing == nullptr)
+                {
+                    const std::int32_t ms = recitation_->verse_duration_ms();
+                    if (ms > 0)
+                    {
+                        duration_only.dur_ms = ms;
+                        timing = &duration_only;
+                    }
+                }
+            }
+            const int current_word =
+                highlight_on && timing != nullptr
+                    ? recited_word(timing, verse->arabic, recitation_->position(),
+                                   recitation_->cached_bytes(showcase_sura_, showcase_aya_))
+                    : -1;
+            // The verse stack (owner 2026-12-18): no wash, the Arabic and the
+            // translation tight together and centred, the title below them —
+            // and in lock mode the title steps aside too (nothing but the
+            // Quran, the translation and the video).
+            std::vector<std::string> ar_lines =
+                quran_face->wrap(verse->arabic, kShowcaseArSize, kShowcaseArWidth);
+            if (static_cast<int>(ar_lines.size()) > kShowcaseMaxArLines)
+                ar_lines.resize(kShowcaseMaxArLines);
+            const bool show_tr = showcase_translation_ && !verse->translation.empty();
+            std::vector<std::string> tr_lines;
+            if (show_tr)
+            {
+                tr_lines = fonts_->regular.font->wrap(verse->translation, kShowcaseTrSize,
+                                                      kShowcaseTrWidth);
+                if (static_cast<int>(tr_lines.size()) > kShowcaseMaxTrLines)
+                    tr_lines.resize(kShowcaseMaxTrLines);
+            }
+            const bool with_title = !showcase_locked_ && surah != nullptr;
+            const float ar_h = static_cast<float>(ar_lines.size()) * kShowcaseArLine;
+            const float tr_h =
+                show_tr ? static_cast<float>(tr_lines.size()) * kShowcaseTrLine : 0.0f;
+            const float stack_h = ar_h + (show_tr ? kShowcaseVerseGap + tr_h : 0.0f) +
+                                  (with_title ? kShowcaseTitleGap + kShowcaseTitleBlock : 0.0f);
+            float top = kShowcaseCentreY - stack_h * 0.5f;
+            if (top + stack_h > 935.0f)
+                top = 935.0f - stack_h;
+            if (top < 140.0f)
+                top = 140.0f;
+            // The Arabic, line by line: one run when nothing is reciting,
+            // word by word when the recitation touches this verse — the same
+            // right-to-left pen walk the Mushaf runs (reading.cpp), so the
+            // lit word lands exactly where the run had it.
+            float baseline = top + kShowcaseArLine * 0.78f;
+            int verse_word = 0;
+            for (const std::string &line : ar_lines)
+            {
+                if (current_word < 0)
+                {
+                    draw_gold_text(list, quran_font, line, 960.0f, baseline, kShowcaseArSize,
+                                   hui::gfx::Align::center, palette_.showcase_arabic);
+                    verse_word += static_cast<int>(word_count(line));
+                    baseline += kShowcaseArLine;
+                    continue;
+                }
+                const std::vector<std::string> words = split_line_words(line);
+                if (words.empty())
+                {
+                    verse_word += static_cast<int>(word_count(line));
+                    baseline += kShowcaseArLine;
+                    continue;
+                }
+                const float space_width = quran_face->measure(" ", kShowcaseArSize);
+                float total = 0.0f;
+                for (const std::string &word : words)
+                    total += quran_face->measure(word, kShowcaseArSize) + space_width;
+                total -= space_width;
+                // pen is the RIGHT edge of the word being drawn (the Mushaf's
+                // walk: Align::left would let a wide word slide back over the
+                // previous one).
+                float pen = 960.0f + total * 0.5f;
+                for (const std::string &word : words)
+                {
+                    const float width = quran_face->measure(word, kShowcaseArSize);
+                    const hui::gfx::Color body = verse_word == current_word
+                                                     ? hui::gfx::Color::rgb(0xffe27a)
+                                                     : palette_.showcase_arabic;
+                    draw_gold_text(list, quran_font, word, pen, baseline, kShowcaseArSize,
+                                   hui::gfx::Align::right, body);
+                    pen -= width + space_width;
+                    ++verse_word;
+                }
+                baseline += kShowcaseArLine;
+            }
+            // The translation, tight beneath the Arabic.
+            if (show_tr)
+            {
+                float tr_baseline = top + ar_h + kShowcaseVerseGap + kShowcaseTrLine * 0.78f;
+                for (const std::string &line : tr_lines)
+                {
+                    hui::ui::text(list, fonts_->regular, line, 960.0f, tr_baseline, kShowcaseTrSize,
+                                  palette_.translation, hui::gfx::Align::center);
+                    tr_baseline += kShowcaseTrLine;
+                }
+            }
+            // The title below the verse (owner 2026-12-18): the surah and the
+            // verse number, the surah's own name in the Quran face.
+            if (with_title)
+            {
+                const std::string heading =
+                    surah->name_en + "  ·  " + to_text(surah->index) + ":" + to_text(showcase_aya_);
+                const float ty =
+                    top + ar_h + (show_tr ? kShowcaseVerseGap + tr_h : 0.0f) + kShowcaseTitleGap;
+                hui::ui::text(list, fonts_->semibold, heading.c_str(), 960.0f, ty + 27.0f, 34.0f,
+                              palette_.text, hui::gfx::Align::center);
+                hui::ui::text(list, quran_font, surah->name_ar, 960.0f, ty + 67.0f, 30.0f,
+                              palette_.text_muted, hui::gfx::Align::center);
+            }
+        }
+        else if (surah != nullptr && !showcase_locked_)
+        {
+            // No verse row (a bad cursor): the title still orients.
+            const std::string heading = surah->name_en + "  ·  " + to_text(surah->index);
+            hui::ui::text(list, fonts_->semibold, heading.c_str(), 960.0f, 540.0f, 34.0f,
+                          palette_.text, hui::gfx::Align::center);
+        }
+        // The recitation's state at the foot and the hint strip — neither in
+        // lock mode: the owner's spec keeps the locked screen to the Quran,
+        // the translation and the video.
+        if (!showcase_locked_)
+        {
+            if (recitation_ != nullptr && recitation_->state() != RecitationPlayer::State::kIdle)
+            {
+                const char *state_label = "Fetching";
+                switch (recitation_->state())
+                {
+                case RecitationPlayer::State::kPlaying:
+                    state_label = "Reciting";
+                    break;
+                case RecitationPlayer::State::kPaused:
+                    state_label = "Paused";
+                    break;
+                case RecitationPlayer::State::kError:
+                    state_label = "Recitation unavailable";
+                    break;
+                case RecitationPlayer::State::kIdle:
+                case RecitationPlayer::State::kLoading:
+                    break;
+                }
+                std::string badge = state_label;
+                if (recitation_->repeat() == RecitationPlayer::Repeat::kAyah)
+                    badge += "  ·  repeat ayah";
+                else if (recitation_->repeat() == RecitationPlayer::Repeat::kSurah)
+                    badge += "  ·  repeat surah";
+                hui::ui::text(list, fonts_->regular, badge.c_str(), 960.0f, 940.0f, 21.0f,
+                              palette_.text_muted, hui::gfx::Align::center);
+            }
+            // Cross carries the recitation's state (owner 2026-12-18): "Pause"
+            // while it plays, "Play" when it does not. Prev/Next ride the
+            // bumpers now (owner: "change the Prev / Next to LB and RB").
+            const bool playing =
+                recitation_ != nullptr && recitation_->state() == RecitationPlayer::State::kPlaying;
+            const hui::ui::Hint hints[] = {
+                {hui::ui::Button::cross, playing ? "Pause" : "Play"},
+                {hui::ui::Button::l1, "Prev"},
+                {hui::ui::Button::r1, "Next"},
+                {hui::ui::Button::square, "Translation"},
+                {hui::ui::Button::circle, "Back"},
+                {hui::ui::Button::triangle, "Lock"},
+            };
+            draw_button_hints(canvas, {0.0f, 980.0f, 1920.0f, 70.0f}, hints, 6);
+        }
+        else if (showcase_lock_hint_s_ > 0.0f)
+        {
+            // The unlock hint (owner 2026-12-18): after any pad press while
+            // locked, a Triangle hint sits in the bottom-right corner for a
+            // few seconds — the rest of the locked screen stays clean.
+            const hui::ui::Hint hints[] = {{hui::ui::Button::triangle, "Hold 1s to unlock"}};
+            hui::ui::HintLayout layout;
+            layout.size = 26.0f;
+            layout.text_size = 17.0f;
+            layout.cy = 1012.0f;
+            const hui::ui::GlyphStyle glyphs =
+                palette_.dark ? hui::ui::GlyphStyle::dark() : hui::ui::GlyphStyle::light();
+            const float total = hui::ui::measure_hints(*fonts_, hints, 1, layout);
+            hui::ui::draw_hints(list, *fonts_, glyphs, hints, 1, 1920.0f - 40.0f - total, false,
+                                layout);
+        }
+        // The between-clips transition bar over the frozen frame.
+        if (showcase_video_seen_ && !video_ready && !showcase_locked_)
+            draw_showcase_loading_bar(canvas, 1044.0f);
+        break;
+    }
     }
 
     // The quick menu floats over the Mushaf; the restart prompt stays on
@@ -3867,8 +4432,9 @@ hui::gfx::BackdropSpec App::backdrop(float time) const
 {
     hui::gfx::BackdropSpec spec = theme_.backdrop;
     // The Mushaf keeps its own appearance in both themes: a charcoal-navy
-    // gradient at night, warm paper by day.
-    if (screen_ == Screen::kReading)
+    // gradient at night, warm paper by day. The showcase rides the same
+    // gradient until its video backdrop lands (M1).
+    if (screen_ == Screen::kReading || screen_ == Screen::kShowcase)
     {
         spec.mode = palette_.backdrop;
         spec.colors[0] = palette_.backdrop_top;
@@ -3922,6 +4488,14 @@ void App::advance_recitation(int surah, int ayah)
     }
     recitation_->play(next_s, next_a);
     prefetch_after(next_s, next_a);
+    // The showcase keeps its own cursor: the Mushaf never moves behind it
+    // (owner 2026-12-17), so the overlay follows the recitation instead.
+    if (screen_ == Screen::kShowcase)
+    {
+        showcase_sura_ = next_s;
+        showcase_aya_ = next_a;
+        return;
+    }
     // The Mushaf follows the recitation: the highlight and scroll land on
     // the verse that is now playing, as manual navigation moves them. (The
     // reverse wiring existed — a running recitation follows the reader —

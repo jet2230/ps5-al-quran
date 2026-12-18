@@ -25,9 +25,18 @@ for file in "${repository_files[@]}"; do
             ;;
         *.c|*.cc|*.cpp|*.h|*.hpp|*.ld|*.py|*.ps1|*.sh|*.yml|*.yaml|Makefile|.clang-format|.clang-tidy|.env.example)
             header=$(head -n 20 "$file")
-            grep -Eq 'ps5-native-app-boilerplate|ps5-homebrew-ui|ProsperoRadio|ps5-homebrew-dev-protocol' <<<"$header"
-            grep -Fq 'Copyright (C) 2026 BlackBearReloaded' <<<"$header"
-            grep -Fq 'SPDX-License-Identifier: GPL-3.0-or-later' <<<"$header"
+            if grep -Eq 'ps5-native-app-boilerplate|ps5-homebrew-ui|ProsperoRadio|ps5-homebrew-dev-protocol' <<<"$header" &&
+                grep -Fq 'Copyright (C) 2026 BlackBearReloaded' <<<"$header" &&
+                grep -Fq 'SPDX-License-Identifier: GPL-3.0-or-later' <<<"$header"; then
+                : # standard boilerplate-line attribution
+            elif grep -Fq 'EVO Player' <<<"$header" &&
+                grep -Fq 'Copyright (C) 2026 Sain Saji' <<<"$header" &&
+                grep -Fq 'SPDX-License-Identifier: GPL-3.0-or-later' <<<"$header"; then
+                : # code ported from the owner's EVO Player (GPL-3 compatible)
+            else
+                echo "missing attribution header: $file" >&2
+                exit 1
+            fi
             ((checked += 1))
             ;;
         *.cs|*.csproj)
