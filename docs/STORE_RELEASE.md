@@ -79,6 +79,22 @@ reservations):
 
 ## Current state (2026-12-19)
 
+- Release [`01.000.012`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.012):
+  `PPSA99040.zip` (48,346,483 B, sha256
+  `cdc40b673ed2d2223bf20d2f4adbe8af8516f94e65db27b5356c10a974272790`),
+  tag on the `contentVersion` bump `f02cd0b`. Feature release: home fish
+  backdrop loop on the main menu, GPU NV12 convert path, and the
+  `HttpByteReader` straddle splice that removed the ~235 ms GOP-periodic
+  backdrop freeze; the packaged `eboot.bin` is
+  `ae6f9942af1ef3399f6e0f99831ae0cf22f0e1cefa978e2087631483b356b1b0`,
+  hardware-verified by the owner 2026-12-19 ("perfect!"). Update PR
+  [darkxex/ps5-homebrew-catalog#1906](https://github.com/darkxex/ps5-homebrew-catalog/pull/1906)
+  auto-merged 2026-12-19T15:52:46Z; the store serves 012. Previous release
+  `01.000.011` was the verification bump over `01.000.010` (zip 48,343,490 B,
+  sha256 `4ce11499d9d8eddd89e05e34fd398f44c3fad2190eea3f0366f3c30787125299`,
+  PR #1897). The residual Showcase/backdrop stutter carried by 011 and
+  earlier is CLOSED — root cause and fix in
+  [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 - Release [`01.000.011`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.011):
   `PPSA99040.zip` (48,343,490 B, sha256
   `4ce11499d9d8eddd89e05e34fd398f44c3fad2190eea3f0366f3c30787125299`),
