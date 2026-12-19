@@ -1230,20 +1230,36 @@ void RecitationPlayer::decode_loop()
         {
             // The same verse is still the target and its decoder just
             // finished: only a repeat loop reopens it.
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!eof_pending_ || repeat_ != Repeat::kAyah)
+            bool reopen = false;
             {
-                // Keep the generation for a finished session: zeroing it made
-                // this loop re-decode the same verse every poll, refill the
-                // ring and loop the verse forever (seen on hardware,
-                // 2026-12-14: every verse repeated with repeat off). Failed
-                // sessions still zero it so they get retried.
-                if (!session_completed)
+                std::lock_guard<std::mutex> lock(mutex_);
+                reopen = eof_pending_ && repeat_ == Repeat::kAyah;
+                if (reopen)
+                {
+                    eof_pending_ = false;
+                }
+                else if (!session_completed)
+                {
+                    // Keep the generation for a finished session: zeroing it
+                    // made this loop re-decode the same verse every poll,
+                    // refill the ring and loop the verse forever (seen on
+                    // hardware, 2026-12-14: every verse repeated with repeat
+                    // off). Failed sessions still zero it so they get retried.
                     session_generation = 0;
+                }
+            }
+            if (!reopen)
+            {
+                // The sleep stays outside the lock, same rule as the parked
+                // and file-wait branches below. Holding mutex_ across the
+                // poll put the frame thread's recitation update() — and the
+                // preshape surah()/ayah() reads behind it — in a 40 ms queue
+                // for every cycle of the verse tail (owner 2026-12-19:
+                // rec_lock == kPoll on every stalled frame; the end-of-verse
+                // jitter).
                 std::this_thread::sleep_for(kPoll);
                 continue;
             }
-            eof_pending_ = false;
         }
         session_generation = target.generation;
         session_completed = false;
