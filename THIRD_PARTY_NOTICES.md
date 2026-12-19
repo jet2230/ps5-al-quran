@@ -79,7 +79,8 @@ Open Font License 1.1 (texts in `assets/licenses/`):
 ## Showcase typefaces
 
 - **Amiri** (`assets/fonts/Amiri font/`, regular face) — Copyright (c)
-  2010-2017 Khaled Hosny. SIL Open Font License 1.1. The Showcase Quran's
+  2010-2017 Khaled Hosny. SIL Open Font License 1.1 (full text bundled at
+  `assets/licenses/Amiri-LICENSE.txt`). The Showcase Quran's
   face: the verse and the surah names draw in gold Amiri over the video
   backdrop (owner request 2026-12-18); the Mushaf keeps the bundled Uthmani
   face.
