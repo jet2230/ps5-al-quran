@@ -16,8 +16,8 @@ GPL-3.0-or-later.
   6,236 ayahs — validated at build time against the source XML and the
   Madina metadata (604 pages, 30 juz). No regenerated or "AI-corrected"
   text anywhere; the dataset is immutable and shipped offline in SQLite.
-- **114 translations, 44 languages.** Sahih International ships bundled; the
-  rest download in-app from the language registry and render in their
+- **111 translations, 44 languages.** Sahih International ships bundled; the
+  other 110 download in-app from the language registry and render in their
   own script — Urdu, Bengali, Hindi, Tamil, Malayalam, Thai, Amharic,
   Dhivehi, Chinese, Japanese, Korean, Persian and more — each on a
   dedicated script face, with CJK wrapping and ﷲ ligature handling.
@@ -27,8 +27,9 @@ GPL-3.0-or-later.
   at 1080p and 4K; the same pipeline shapes every translation script on
   its own bundled face, so no pack ever falls back to question marks.
 - **A Mushaf, not a player.** Surah headings, ayah end markers, juz and
-  page metadata, bismillah, dark and light reading themes, generous
-  whitespace, and a home screen with Continue Reading.
+  page metadata, bismillah, ten theme presets plus a custom theme previewed
+  live over the Mushaf, generous whitespace, and a home screen with Continue
+  Reading under the logo title art.
 - **Complete navigation.** All 114 surahs, 30 juz, real Madina pages,
   ayah jump, search, bookmarks, reading history, and a persisted last
   position that survives reboots. The chapter list pairs each surah's
@@ -40,12 +41,17 @@ GPL-3.0-or-later.
   mapping, continuous playback, auto-advance across surahs, an
   intelligent local cache, and graceful handling of missing files or a
   dead network.
+- **Showcase.** A cinematic recitation view: the verse drawn in gold
+  Amiri calligraphy over a streamed video backdrop, the recited word
+  stamped in pink gold. Triangle locks the display for a clean screen;
+  a one-second hold unlocks it.
 - **Word-by-word recitation highlight.** The verse being recited lights
   up word by word in the accent colour, shaped and wrapped like the rest
-  of the Mushaf. Timings are measured, not guessed: fourteen reciters
+  of the Mushaf. Timings are measured, not guessed: fifteen reciters
   were force-aligned offline (Whisper large-v3 word timestamps against
-  the Uthmani text) and ship as per-reciter sync packs covering all
-  6,236 ayahs each, plus a partial pack for Muhammad AbdulKareem. Every
+  the Uthmani text) and ship as per-reciter sync packs — thirteen cover
+  all 6,236 ayahs, plus Hani Ar-Rifai at 6,230 and Muhammad AbdulKareem
+  at 6,231 verses. Every
   pack carries a per-ayah size-and-hash drift guard, so a re-recorded
   file can never mis-light a verse. Verses without a measured timing —
   and reciters without a pack — fall back to character-weighted
@@ -59,21 +65,22 @@ GPL-3.0-or-later.
 
 | Input | Action |
 | --- | --- |
-| ✕ Cross | Select / open; on the Mushaf: cycle the repeat mode |
+| ✕ Cross | Select / open; on the Mushaf: cycle the repeat mode; on Showcase: play or pause |
 | ○ Circle | Back; held on the home screen it exits (the ring fills around the glyph) |
-| △ Triangle | Play / pause; hold to restart the verse |
+| △ Triangle | Play / pause; hold to restart the verse; on Showcase: tap to lock the screen, hold 1 s to unlock |
 | □ Square | Bookmark |
-| L1 / R1 | Previous / next surah |
+| L1 / R1 | Previous / next surah; on Showcase: step a verse |
 | L2 / R2 | Previous / next ayah |
 | D-pad ↑ / ↓ | Fine scroll the Mushaf |
+| D-pad ← / → | Scroll the Mushaf sideways; step the swatches in the theme editor |
 | Left stick | Scroll the Mushaf |
 | Right stick | Glide through verses (up / down) |
 | R3 — right stick click | Open the reciter picker |
 | Touchpad click | Search: opens the on-screen keyboard; click again to close |
 | Options | Quick settings on the Mushaf; full settings elsewhere |
 
-The DualSense's Create button and the D-pad left/right are unbound, and
-the DualSense has no Start button at all — Options is the app's menu key.
+The DualSense's Create button is unbound, and the DualSense has no Start
+button at all — Options is the app's menu key.
 
 ## Building
 
@@ -139,7 +146,9 @@ path). Recreate that directory and link, then launch again.
   fixes: RTL per-word pen walk, full-width verse column, and the decoder
   park that looped a verse with repeat off.
 - `langpacks-v1` — pre-release carrying the language registry and the
-  114 translation packs the in-app downloader fetches.
+  translation packs the in-app downloader fetches; the current registry
+  references 110 of them (retired packs stay in the release, unreferenced
+  and harmless).
 - `01.000.007` — data-only release: measured word-highlight packs now
   cover fourteen reciters in full (Muhsin Al-Qasim and Sahl Yassin added)
   plus a partial Muhammad AbdulKareem pack (the first 62 verses). The
@@ -156,6 +165,16 @@ path). Recreate that directory and link, then launch again.
   overflowing menu labels glide on the focused row; word-highlight fallback
   for reciters without a sync pack; the pause keeps the unheard tail; and
   the re-aligned full AbdulKareem pack. Hardware-verified by the owner.
+- `01.000.009` — feature release: Showcase mode (streamed video backdrop
+  under the recited verse, gold Amiri calligraphy, pink-gold recited-word
+  stamp, Triangle lock); theme presets with a live preview sheet over the
+  Mushaf; Western + Arabic-Indic numerals side by side in the reader; the
+  A-Z language picker with per-language counts and downloaded dots; the
+  bulk audio download queue with cancel, per-reciter delete and crash
+  resume; the bundled Noto fallback atlas for accented titles; the logo
+  title art on the home screen; Tahir ul Qadri removed from the registry
+  (111 translations). Known issue: residual Showcase video jitter,
+  recorded in docs/TROUBLESHOOTING.md.
 
 The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was
@@ -169,12 +188,16 @@ and update PR [#1792](https://github.com/darkxex/ps5-homebrew-catalog/pull/1792)
   Uthmani v1.1 and `quran-data.xml` (Madina pagination, juz, ruku',
   sajdah), per the Tanzil text licence.
 - **English translation** — Sahih International, via Tanzil.
-- **Other translations** — 114 language packs from the Tanzil
-  translation set, fetched on demand from the `langpacks-v1` release.
+- **Other translations** — the registry's 110 downloadable language packs
+  from the Tanzil translation set, fetched on demand from the
+  `langpacks-v1` release.
 - **Recitation** — fifteen reciters from [everyayah.com](https://everyayah.com).
 - **Font** — KFGQPC HafsEx1 Uthmanic Script (`Hafs.ttf`), King Fahd
   Glorious Quran Complex; redistribution permitted by its licence
   (exported to `assets/licenses/KFGQPC-Hafs-LICENSE.txt`).
+- **Showcase calligraphy** — Amiri (SIL Open Font License 1.1), the gold
+  verse face drawn over the Showcase video backdrop; credited in
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **Translation script typefaces** — Noto Sans (Bengali, Devanagari,
   Tamil, Malayalam, Thai, Ethiopic, Thaana) and CJK subsets for
   Chinese, Japanese and Korean, SIL Open Font License 1.1; licence

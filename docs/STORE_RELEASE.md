@@ -77,8 +77,31 @@ reservations):
   version bumps automatically — updating the record is then just fixing the
   proposed PR.
 
-## Current state (2026-12-16)
+## Current state (2026-12-19)
 
+- Release [`01.000.009`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.009):
+  `PPSA99040.zip` (50,567,172 B, sha256
+  `fc55594a730ad3b8dcd910f9875e34017b19927fba89e39b539b03ab30e76a63`),
+  tag on `7e919c9` (the clang-format-18 fix that unblocked CI; the
+  `contentVersion` bump itself is `c8b1779`). Feature release:
+  `eboot.bin` is
+  `e43153c7d1cd6e671407ab41862690175ff589e1dcf122b95e7ecc5a7a7f292d`
+  (built 2026-12-18; hardware verification of the packaged artifact is
+  still pending — the console was unreachable at publish time). Ships
+  Showcase mode (streamed video backdrop, gold Amiri calligraphy,
+  pink-gold recited-word stamp, Triangle lock), theme presets with a live
+  preview sheet, side-by-side Western/Arabic-Indic numerals, the A-Z
+  language picker with counts and downloaded dots, the bulk audio
+  download queue, the bundled Noto fallback atlas, the logo title art,
+  and the Tahir ul Qadri registry removal (111 translations). Known
+  issue: residual Showcase video jitter (owner-deferred; see
+  [TROUBLESHOOTING.md](TROUBLESHOOTING.md)). Update PR
+  [darkxex/ps5-homebrew-catalog#1894](https://github.com/darkxex/ps5-homebrew-catalog/pull/1894)
+  auto-merged 2026-12-19 (merge commit `76c8dd3`); the store serves 009.
+  Note: the tag CI's boilerplate "GitHub release" job failed its
+  asset-prep glob check (it has never passed in this repo); the release
+  was created manually with `gh release create ... --verify-tag` per the
+  checklist above, and the catalog resolved the zip fine.
 - Release [`01.000.008`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.008):
   `PPSA99040.zip` (44,338,633 B, sha256
   `d365863f8b38914530856b8350c270ce4619a4298d6f57652d9dbf2540bf454d`),
@@ -121,7 +144,7 @@ reservations):
   the word-highlight release. This section was not updated when 006
   shipped and stayed stale at 005 — this bullet is the catch-up.
 - The in-app updater polls `releases/latest`, so installed copies are
-  offered the 008 update immediately; no store action beyond the merged
+  offered the 009 update immediately; no store action beyond the merged
   record.
 - History: [`01.000.005`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.005)
   (PR [#1792](https://github.com/darkxex/ps5-homebrew-catalog/pull/1792),
