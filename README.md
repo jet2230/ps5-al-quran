@@ -183,8 +183,15 @@ path). Recreate that directory and link, then launch again.
   → 0. Backdrop clips also cross seamlessly now: a warmer thread pre-opens
   the next clip while the current one plays, so the between-clips loading
   bar only shows when a warm misses (a very short clip can outrun the
-  pre-open). Amiri's OFL licence text ships bundled. A minor jitter below
-  the stall-logging floor remains; see docs/TROUBLESHOOTING.md.
+  pre-open). Amiri's OFL licence text ships bundled. A residual frame
+  stutter (draw-phase stalls) remains — see docs/TROUBLESHOOTING.md.
+- `01.000.011` — documentation/clarification: no code change over `01.000.010`.
+  Records the true state of the Showcase jitter — the recitation-side
+  (end-of-verse) jitter is fixed and hardware-verified, but a residual
+  draw-phase frame stutter (~every 5–10 s by owner count) remains open,
+  documented in docs/TROUBLESHOOTING.md for the next hunt. Also records
+  that the "shapes" seen at clip switches were the Patterns clip category
+  (legitimate abstract content), not decoder garbage.
 
 The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was

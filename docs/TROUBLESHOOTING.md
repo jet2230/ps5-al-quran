@@ -1072,7 +1072,7 @@ buffered streams' callers, the GPU was never blocked (0.003 ms flip), and
 the user-confirmed freezes stopped. If anything recurs, the breakdown line
 names the phase and the flush guarantees it is on disk.
 
-## Showcase video jitter — resolved (2026-12-19, shipped in 01.000.010)
+## Showcase video jitter — recitation side fixed; draw-side residual OPEN (2026-12-19)
 
 Owner report after the pink-gold / prune / pacing deploy: residual jitter,
 worst at the end of each verse ("very apparent when at the end of a verse,
@@ -1095,10 +1095,19 @@ hardware-verified.
   flood (`total=158 update=76-78 draw=80`) collapsed; the post-fix log's
   only stall line is the one-time startup frame (`draw=149`, video shader
   compile + first upload) with `rec_lock=0 rec_tot=0 pre=1`.
-- Residual (owner 2026-12-19): a minor jitter below the 150 ms stall-logging
-  floor — not yet characterised. If it becomes a priority: lower the
-  threshold in main.cpp or add a frame-time histogram, reproduce, and pull
-  `dev/app.log` (it now persists at `/app0/dev/app.log` across quits).
+- Residual — OPEN (owner 2026-12-19, still present after the lock fix): a
+  frame stutter the owner counts at roughly every 5–10 s. The log shows it
+  as draw-phase stalls — `app.draw` (the whole draw-list build, including
+  the 8 MB video-texture upload) taking 150–350 ms in bursts while
+  `rec_lock` / `pre` / `vid_pub` stay clean — so it is NOT the recitation
+  side (fixed) and NOT below the logging floor. Not yet attributed: the
+  upload, the list build, and CPU preemption by the worker's 34 ms
+  NV12→RGBA convert all land inside `draw`. Next step: add measurement
+  points inside the draw phase (time the `glTexSubImage2D` upload
+  separately) to name the blocking call, then reproduce and pull
+  `dev/app.log` (it persists at `/app0/dev/app.log` across quits).
+  Evidence: the 2026-12-19 session logs (58 stall lines, `draw=150–354`,
+  everything else ~0).
 - Ruled out along the way: ring-slot tearing (generation guard), read-ahead
   window holes (contiguity enforced), GPU driver dumps (present ~0-1 ms),
   launch priming of the video worker (reverted — made it worse).
@@ -1108,3 +1117,11 @@ hardware-verified.
   loading bar. A miss (failed warm, skipped clip, reshuffle boundary, or a
   clip too short for the pre-open to land) falls back to the bar over the
   frozen frame. Owner: "working but sometimes not … fine for now".
+- The "shapes" report (owner 2026-12-19: "bg just changed into shapes")
+  resolved as content, not a fault: the backdrop had switched to a
+  **Patterns** category clip (abstract light/geometric videos — "North
+  Spaces Motion", Elastic Gradients, Light Leaks). Those stay in the
+  rotation (owner: "they are nice"). A first-surface-hold guard added on
+  the assumption the shapes were decoder garbage was reverted as
+  unnecessary; the 8-bit HEVC profile gate (condemning profile > 1 before
+  decode) remains the real defence against true 10-bit garbage.
