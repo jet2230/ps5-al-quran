@@ -158,12 +158,15 @@ line stays readable instead of ending in "...".
   playback and graceful degradation designed in.
 - Kit commit pin: use the local checkout (47f4b98, has the ComplexText hook);
   re-pin when the upstream kit moves.
-- Open at the 2026-12-18 pause: showcase video jitter. Uniform ~160 ms
-  frame floods persist after the publish pacing + pre-shape work; the
-  stall-breakdown forensics (rec_lock / rec_tot / vid_pub / pre) ship in
-  the open build to name the blocking call next session. Full state and
-  ruled-out hypotheses: docs/TROUBLESHOOTING.md. Owner deferred: next
-  session's first task.
+- Resolved 2026-12-19 (01.000.010): showcase video jitter — the recitation
+  decoder's verse-park slept 40 ms per poll inside the playback mutex, so
+  every frame of the end-of-verse window queued behind it (`rec_lock` ==
+  `kPoll` on every stalled frame). The sleep moved outside the lock;
+  hardware-verified, `rec_lock` 40 ms → 0. A minor jitter below the 150 ms
+  stall-logging floor remains, uncharacterised. Between-clips transitions
+  also went seamless the same day (a warmer thread pre-opens the next clip;
+  the loading bar only shows on a warm miss). Full history and ruled-out
+  hypotheses: docs/TROUBLESHOOTING.md.
 - Open at the 2026-12-12 pause: (1) recitation never produced sound — now
   root-caused to the console's OpenSSL validity clock rejecting valid
   certificates (TLS result 9), and the check_time override is ignored by this

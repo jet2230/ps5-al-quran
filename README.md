@@ -175,6 +175,16 @@ path). Recreate that directory and link, then launch again.
   title art on the home screen; Tahir ul Qadri removed from the registry
   (111 translations). Known issue: residual Showcase video jitter,
   recorded in docs/TROUBLESHOOTING.md.
+- `01.000.010` — fix release: the Showcase video jitter hunt ends. The
+  recitation decoder's end-of-verse park slept 40 ms per poll inside the
+  playback mutex, so every frame of the verse-end window queued behind it
+  (the stall forensics pinned `rec_lock` at exactly the poll interval);
+  the sleep now sits outside the lock — hardware-verified, `rec_lock` 40 ms
+  → 0. Backdrop clips also cross seamlessly now: a warmer thread pre-opens
+  the next clip while the current one plays, so the between-clips loading
+  bar only shows when a warm misses (a very short clip can outrun the
+  pre-open). Amiri's OFL licence text ships bundled. A minor jitter below
+  the stall-logging floor remains; see docs/TROUBLESHOOTING.md.
 
 The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was

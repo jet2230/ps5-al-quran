@@ -1072,27 +1072,39 @@ buffered streams' callers, the GPU was never blocked (0.003 ms flip), and
 the user-confirmed freezes stopped. If anything recurs, the breakdown line
 names the phase and the flush guarantees it is on disk.
 
-## Showcase video jitter — open (2026-12-18, deferred to next session)
+## Showcase video jitter — resolved (2026-12-19, shipped in 01.000.010)
 
-Owner report after the pink-gold / prune / pacing deploy: residual jitter
-remains, deferred by owner ("work on it next time"). State of the hunt:
+Owner report after the pink-gold / prune / pacing deploy: residual jitter,
+worst at the end of each verse ("very apparent when at the end of a verse,
+other times not as bad"). The 2026-12-19 log pull named it; the fix is
+hardware-verified.
 
-- Signatures seen, in order of appearance:
-  1. Verse-switch frames: `update=116-118` cold HarfBuzz shaping on both
-     providers (fixed by `App::preshape_next_verse`, 2 words/frame).
-  2. Uniform flood: consecutive frames `total=159-160 update=77-78
-     draw=80-81`, clustered in the post-EOF / pre-advance window. Update AND
-     draw bloating by the same amount together = main-thread preemption,
-     not one expensive call.
-- Attempts so far: park-sleep outside the recitation mutex; read-ahead
-  thread in `http_byte_reader`; episode watchdog; launch priming of the
-  video worker (REVERTED — made it worse); publish paced to ~30 fps in
-  `ShowcaseVideo::publish_frame` (convert is a ~2 Mpixel scalar loop on the
-  worker thread; unpaced catch-up bursts starve the main thread).
-- Forensics shipped with the open build: the `[main] stall breakdown` line
-  now carries `rec_lock=` (recitation mutex wait), `rec_tot=` (recitation
-  update total), `vid_pub=` (last NV12->RGBA convert), `pre=` (verse
-  pre-shape). Next session: reproduce, pull `dev/app.log` via WFM, and read
-  these four against the phase split — they name the blocking call.
-- Ruled out: ring-slot tearing (generation guard), read-ahead window holes
-  (contiguity enforced), GPU driver dumps (present phase ~0-1 ms).
+- Root cause (`a5310a1`): `RecitationPlayer::decode_loop`'s verse-parked
+  branch held `mutex_` across its 40 ms poll sleep — the `lock_guard`
+  scoped the whole branch and `sleep_for(kPoll)` ran inside it, so every
+  frame of the end-of-verse window queued behind the sleeper. The 009
+  forensic log proved it: `rec_lock` pinned at ~40,11x µs (== `kPoll`) on
+  every stalled frame, with `pre` 36-38 ms (preshape's locked `surah()` /
+  `ayah()` reads) and `draw` ~80 ms (the showcase draw's two locked
+  accessor pairs) stacking on top. The parked branch only runs while a
+  finished verse sits parked — exactly the owner's verse-end window. The
+  parked-error and file-wait branches had already been moved outside the
+  lock; this was the last sleep-under-lock in the file.
+- Fix: narrow the lock scope (the reopen decision under the lock), sleep
+  outside it, branch semantics unchanged. Hardware-verified: the verse-end
+  flood (`total=158 update=76-78 draw=80`) collapsed; the post-fix log's
+  only stall line is the one-time startup frame (`draw=149`, video shader
+  compile + first upload) with `rec_lock=0 rec_tot=0 pre=1`.
+- Residual (owner 2026-12-19): a minor jitter below the 150 ms stall-logging
+  floor — not yet characterised. If it becomes a priority: lower the
+  threshold in main.cpp or add a frame-time histogram, reproduce, and pull
+  `dev/app.log` (it now persists at `/app0/dev/app.log` across quits).
+- Ruled out along the way: ring-slot tearing (generation guard), read-ahead
+  window holes (contiguity enforced), GPU driver dumps (present ~0-1 ms),
+  launch priming of the video worker (reverted — made it worse).
+- Related same day (`f5548f1`): between-clips transitions. The warmer thread
+  pre-opens the next clip during the current one's playback, so a warm hit
+  switches on a decoder open + first frame with `clip_ready_` held up — no
+  loading bar. A miss (failed warm, skipped clip, reshuffle boundary, or a
+  clip too short for the pre-open to land) falls back to the bar over the
+  frozen frame. Owner: "working but sometimes not … fine for now".
