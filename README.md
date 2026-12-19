@@ -196,6 +196,15 @@ path). Recreate that directory and link, then launch again.
   Patterns clip category (legitimate abstract content), not decoder
   garbage. The bundle drops the dead `logo.png` source art (2.2 MB):
   the code reads `logo.rgba`.
+- `01.000.012` — the home fish backdrop release. The main menu now loops the
+  Siamese Fighting Fish clip behind the UI (`BgMode::kHomeFish`), and the
+  backdrop video path was reworked twice over: the decode worker publishes
+  pitched NV12 planes and the GPU converts BT.709 (the 8 MB RGBA upload and
+  34 ms scalar convert are gone), and `HttpByteReader` splices its
+  read-ahead window on straddling reads — removing the ~235 ms freeze that
+  landed every ~6.5 s at window boundaries (root cause named by the new
+  unbuffered diag trail, `dev/vid_diag.txt`; owner-verified: "perfect!").
+  Hardware-verified on console 2026-12-19; see docs/TROUBLESHOOTING.md.
 
 The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was

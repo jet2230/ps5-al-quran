@@ -1072,14 +1072,14 @@ buffered streams' callers, the GPU was never blocked (0.003 ms flip), and
 the user-confirmed freezes stopped. If anything recurs, the breakdown line
 names the phase and the flush guarantees it is on disk.
 
-## Showcase video jitter — recitation side fixed; draw-side residual OPEN (2026-12-19)
+## Showcase video jitter — RESOLVED 2026-12-19: reader straddle freeze (owner-verified)
 
 Owner report after the pink-gold / prune / pacing deploy: residual jitter,
 worst at the end of each verse ("very apparent when at the end of a verse,
-other times not as bad"). The 2026-12-19 log pull named it; the fix is
-hardware-verified.
+other times not as bad"), later counted every 5-10 s, then every 6-8 s on the
+home fish backdrop. Two separate defects, both fixed and hardware-verified.
 
-- Root cause (`a5310a1`): `RecitationPlayer::decode_loop`'s verse-parked
+- Root cause 1 (`a5310a1`): `RecitationPlayer::decode_loop`'s verse-parked
   branch held `mutex_` across its 40 ms poll sleep — the `lock_guard`
   scoped the whole branch and `sleep_for(kPoll)` ran inside it, so every
   frame of the end-of-verse window queued behind the sleeper. The 009
@@ -1090,27 +1090,33 @@ hardware-verified.
   finished verse sits parked — exactly the owner's verse-end window. The
   parked-error and file-wait branches had already been moved outside the
   lock; this was the last sleep-under-lock in the file.
-- Fix: narrow the lock scope (the reopen decision under the lock), sleep
+- Fix 1: narrow the lock scope (the reopen decision under the lock), sleep
   outside it, branch semantics unchanged. Hardware-verified: the verse-end
   flood (`total=158 update=76-78 draw=80`) collapsed; the post-fix log's
   only stall line is the one-time startup frame (`draw=149`, video shader
   compile + first upload) with `rec_lock=0 rec_tot=0 pre=1`.
-- Residual — OPEN (owner 2026-12-19, still present after the lock fix): a
-  frame stutter the owner counts at roughly every 5–10 s. The log shows it
-  as draw-phase stalls — `app.draw` (the whole draw-list build, including
-  the 8 MB video-texture upload) taking 150–350 ms in bursts while
-  `rec_lock` / `pre` / `vid_pub` stay clean — so it is NOT the recitation
-  side (fixed) and NOT below the logging floor. Not yet attributed: the
-  upload, the list build, and CPU preemption by the worker's 34 ms
-  NV12→RGBA convert all land inside `draw`. Next step: add measurement
-  points inside the draw phase (time the `glTexSubImage2D` upload
-  separately) to name the blocking call, then reproduce and pull
-  `dev/app.log` (it persists at `/app0/dev/app.log` across quits).
-  Evidence: the 2026-12-19 session logs (58 stall lines, `draw=150–354`,
-  everything else ~0).
+- Root cause 2 (named 2026-12-19 by the unbuffered diag trail,
+  `dev/vid_diag.txt`): `HttpByteReader::read()` blocked on a fresh range
+  GET (~235 ms) whenever a sample read STRADDLED the end of the current
+  prefetch window — the read-ahead window holding the next 2 MB was parked
+  but unreachable because the swap demanded an exact window-start match.
+  Window lifetime at clip bitrate is ~6.5 s, so the freeze landed once per
+  GOP-periodic boundary: `worker read stall 231-243 ms` at samples
+  229/411/604/799/998, each followed by a 268-289 ms publish gap while the
+  main thread stayed clean (5 s frame-window max 39-43 ms). That was the
+  owner's "every 6-8 s" hitch on the fish backdrop.
+- Fix 2: splice read — head from the current window, tail from the
+  read-ahead window, then hand the read-ahead over and re-arm the helper
+  thread; boundary crossings never touch the network. The backdrop cost
+  also dropped with the NV12 rework (worker publishes pitched NV12 planes,
+  the GPU converts BT.709, the kit batch presents) — the old 8 MB RGBA
+  upload and 34 ms scalar convert are gone.
+- Verified: owner 2026-12-19 on the splice build: "perfect! well done".
 - Ruled out along the way: ring-slot tearing (generation guard), read-ahead
   window holes (contiguity enforced), GPU driver dumps (present ~0-1 ms),
-  launch priming of the video worker (reverted — made it worse).
+  launch priming of the video worker (reverted — made it worse), main-thread
+  stalls (clean throughout the final pulls), PBO async upload (hardware
+  rejected the unpack path — reverted).
 - Related same day (`f5548f1`): between-clips transitions. The warmer thread
   pre-opens the next clip during the current one's playback, so a warm hit
   switches on a decoder open + first frame with `clip_ready_` held up — no
