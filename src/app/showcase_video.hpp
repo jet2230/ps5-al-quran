@@ -29,7 +29,9 @@
 // the feature degrades to today's behaviour, never to a black hole.
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -46,8 +48,10 @@ class DrawList;
 
 namespace alquran::media
 {
-struct VdecFrame; // defined in media/vdec_native.hpp (PS5-side; the header
-                  // stays include-light for app.hpp)
+struct VdecFrame;     // defined in media/vdec_native.hpp (PS5-side; the header
+                      // stays include-light for app.hpp)
+class HttpByteReader; // defined in media/http_byte_reader.hpp
+class Mp4Stream;      // defined in media/mp4_stream.hpp
 } // namespace alquran::media
 
 namespace alquran
@@ -65,7 +69,11 @@ class ShowcaseVideo
                   // the next start()
     };
 
-    ShowcaseVideo() = default;
+    // Both defaulted special members are declared here and defined out of
+    // line in the .cpp: Warmed holds unique_ptrs to types this header only
+    // forward-declares, and an inline definition would make every TU that
+    // constructs a ShowcaseVideo instantiate their destructors incomplete.
+    ShowcaseVideo();
     ~ShowcaseVideo();
     ShowcaseVideo(const ShowcaseVideo &) = delete;
     ShowcaseVideo &operator=(const ShowcaseVideo &) = delete;
@@ -148,6 +156,30 @@ class ShowcaseVideo
     bool publish_frame(const media::VdecFrame &frame, std::uint32_t display_w,
                        std::uint32_t display_h, std::uint64_t generation);
 
+    // ---- next-clip warmer (owner 2026-12-19: "continuous bg smooth video")
+    // ----
+    // While the worker plays clip N, the helper thread pre-opens clip N+1:
+    // its HTTP reader and demuxed sample table park in `warmed_`. run_clip()
+    // steals a match, so the switch costs a decoder open plus a first frame
+    // (the held last frame carries ~half a second) instead of a probe +
+    // demux + decode chain under the between-clips loading bar. Results are
+    // stamped with the clip id and the generation; a miss (skipped clip,
+    // failed warm, stale stamp) falls back to the fresh path untouched.
+    struct Warmed
+    {
+        ~Warmed(); // out of line: the reader/demuxer types are complete only in the .cpp
+        std::string clip_id;
+        std::uint64_t generation = 0;
+        std::string url; // the variant that warmed — run_clip tries it first
+        bool consumed = false;
+        std::unique_ptr<media::HttpByteReader> reader;
+        std::unique_ptr<media::Mp4Stream> mp4; // points at reader (heap-stable)
+    };
+    void warmer_loop();
+    // Opens + demuxes one clip for the handoff and stores the result (or a
+    // miss). Helper-thread only; parks on warm_cv_ between targets.
+    void warm_clip(const media::ClipEntry &clip);
+
     // ---- frame ring (worker writes, frame thread reads) ----
     static constexpr int kRingSlots = 3;
     static constexpr std::uint32_t kFrameW = 1920;
@@ -175,6 +207,14 @@ class ShowcaseVideo
 
     std::thread worker_;
     std::atomic<bool> worker_running_{false};
+
+    // The warmer's state (worker + helper threads, guarded by warm_mtx_).
+    std::thread warmer_;
+    std::mutex warm_mtx_;
+    std::condition_variable warm_cv_;
+    media::ClipEntry warm_target_;   // the clip the helper should pre-open
+    bool warm_target_done_ = true;   // helper finished (hit or miss) with it
+    std::unique_ptr<Warmed> warmed_; // the completed handoff, if any
 };
 
 } // namespace alquran

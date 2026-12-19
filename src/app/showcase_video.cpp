@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <random>
 
 namespace alquran
@@ -102,12 +103,27 @@ std::string url_host(const std::string &url)
 }
 } // namespace
 
+ShowcaseVideo::ShowcaseVideo()
+{
+}
+
+ShowcaseVideo::Warmed::~Warmed()
+{
+}
+
 ShowcaseVideo::~ShowcaseVideo()
 {
     generation_.fetch_add(1, std::memory_order_acq_rel);
     worker_running_.store(false, std::memory_order_release);
+    warm_cv_.notify_all(); // wake the warmer so the join is prompt
     if (worker_.joinable())
         worker_.join();
+    {
+        std::lock_guard<std::mutex> lock(warm_mtx_);
+        warmed_.reset(); // free any pre-opened clip with its connections
+    }
+    if (warmer_.joinable())
+        warmer_.join();
 }
 
 bool ShowcaseVideo::init(std::string *error)
@@ -165,6 +181,7 @@ bool ShowcaseVideo::init(std::string *error)
         slot.rgba.assign(static_cast<std::size_t>(kFrameW) * kFrameH * 4u, 0);
     worker_running_.store(true, std::memory_order_release);
     worker_ = std::thread(&ShowcaseVideo::worker_loop, this);
+    warmer_ = std::thread(&ShowcaseVideo::warmer_loop, this);
     hui::sys::log("[showcase-video] catalog loaded: %zu clips", catalog_.size());
     return true;
 }
@@ -306,6 +323,18 @@ void ShowcaseVideo::worker_loop()
                 ++pos;
                 continue;
             }
+            // Warmed handoff (owner 2026-12-19: "continuous bg smooth video"):
+            // signal the helper to pre-open the NEXT clip in queue order while
+            // this one plays, so the switch costs a decoder open + first frame
+            // instead of a probe + demux + decode chain under the loading bar.
+            // The reshuffle boundary (pos+1 == size) has no predictable next —
+            // that one transition keeps the fresh path, once per queue pass.
+            {
+                std::lock_guard<std::mutex> lock(warm_mtx_);
+                warm_target_ = pos + 1 < my_queue.size() ? my_queue[pos + 1] : media::ClipEntry{};
+                warm_target_done_ = false;
+            }
+            warm_cv_.notify_all();
             if (run_clip(clip, gen, host_failures, unplayable))
             {
                 failures = 0;
@@ -355,25 +384,143 @@ void ShowcaseVideo::worker_loop()
     hui::sys::log("[showcase-video] worker stopped");
 }
 
+void ShowcaseVideo::warmer_loop()
+{
+    // The next-clip helper (owner 2026-12-19: "continuous bg smooth video"):
+    // parks on warm_cv_ until the worker signals the clip after the one it is
+    // playing, then pre-opens it (probe + demux + first-sample health read)
+    // while that episode still runs. The switch itself is then only a decoder
+    // open and a first frame — no between-clips loading bar. Same lifecycle
+    // as the worker: spawned by init(), joined by the destructor, parked by
+    // the generation counter.
+    while (worker_running_.load(std::memory_order_acquire))
+    {
+        media::ClipEntry target;
+        {
+            std::unique_lock<std::mutex> lock(warm_mtx_);
+            warm_cv_.wait(lock,
+                          [this]
+                          {
+                              return !worker_running_.load(std::memory_order_acquire) ||
+                                     (!warm_target_.id.empty() && !warm_target_done_);
+                          });
+            if (!worker_running_.load(std::memory_order_acquire))
+                break;
+            if (warm_target_.id.empty() || warm_target_done_)
+                continue;
+            target = warm_target_;
+        }
+        warm_clip(target);
+    }
+    hui::sys::log("[showcase-video] warmer stopped");
+}
+
+void ShowcaseVideo::warm_clip(const media::ClipEntry &clip)
+{
+    const std::uint64_t gen = generation_.load(std::memory_order_acquire);
+    // The same gates run_clip's fresh path applies, so a doomed clip (no
+    // video track, unsupported codec, above-8-bit HEVC) never takes the
+    // handoff slot. Between variants and between steps the generation and
+    // running flags are re-checked: a leave or restart invalidates the work.
+    for (const std::string &url : variant_urls(clip))
+    {
+        if (!worker_running_.load(std::memory_order_acquire) ||
+            generation_.load(std::memory_order_acquire) != gen)
+            break;
+        auto reader = std::make_unique<media::HttpByteReader>();
+        if (!reader->open(url))
+            continue; // this variant's host did not answer: try the next
+        reader->set_prefetch(kClipPrefetch);
+        auto mp4 = std::make_unique<media::Mp4Stream>();
+        if (!mp4->open(*reader))
+            continue;
+        const media::Mp4Info &info = mp4->info();
+        if (info.video.empty() || info.video[0].samples.empty() || info.video[0].width == 0 ||
+            info.video[0].height == 0)
+            continue;
+        const media::VideoTrack &track = info.video[0];
+        const bool hevc = track.codec == media::VideoCodec::kHevc;
+        if (track.codec != media::VideoCodec::kH264 && !hevc)
+            continue; // the hardware path decodes 8-bit H.264/HEVC only
+        if (hevc && !track.extradata.empty())
+        {
+            media::BitstreamConfig bc;
+            bc.hevc = true;
+            if (media::parse_codec_config(media::VideoCodec::kHevc, track.extradata.data(),
+                                          track.extradata.size(), &bc) &&
+                media::hevc_profile_idc(bc) > 1)
+                continue; // above 8-bit Main: condemned before it plays
+        }
+        // Health check: read the first sample now. It validates the stream
+        // end to end AND leaves those bytes in the reader's warm window, so
+        // the worker's first feed read at the switch costs no network.
+        std::vector<std::uint8_t> probe(track.samples[0].size);
+        if (!probe.empty() && !mp4->read_sample(0, 0, probe.data(), probe.size()))
+            continue;
+        {
+            std::lock_guard<std::mutex> lock(warm_mtx_);
+            auto warmed = std::make_unique<Warmed>();
+            warmed->clip_id = clip.id;
+            warmed->generation = gen;
+            warmed->url = url;
+            warmed->reader = std::move(reader);
+            warmed->mp4 = std::move(mp4);
+            warmed_ = std::move(warmed);
+        }
+        hui::sys::log("[showcase-video][t=%lld] warmer: %s pre-opened (%ux%u %s)", log_t(),
+                      clip.id.c_str(), track.width, track.height, hevc ? "hevc" : "h264");
+        break;
+    }
+    {
+        std::lock_guard<std::mutex> lock(warm_mtx_);
+        warm_target_done_ = true;
+    }
+}
+
 bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generation,
                              std::unordered_map<std::string, int> &host_failures,
                              std::unordered_set<std::string> &unplayable)
 {
     if (unplayable.count(clip.id) != 0)
         return false; // condemned for bit depth on an earlier pass
-    // A new clip episode: the gate signals reset with it (the app's loading
-    // bar refills, the transition bar shows until the first frame).
-    clip_ready_.store(false, std::memory_order_release);
-    load_progress_.store(0.0f, std::memory_order_release);
+    // Warmed handoff (owner 2026-12-19: "continuous bg smooth video"): if the
+    // helper thread pre-opened this clip during the previous episode, take it
+    // — the probe + demux are already done, and clip_ready_ stays up so the
+    // between-clips bar never shows and the held last frame carries the
+    // ~half-second decoder bring-up. A miss keeps today's reset-and-bar flow.
+    std::unique_ptr<Warmed> taken;
+    {
+        std::lock_guard<std::mutex> lock(warm_mtx_);
+        if (warmed_ && warmed_->clip_id == clip.id && warmed_->generation == generation)
+            taken = std::move(warmed_);
+        else
+            warmed_.reset(); // stale (skipped clip or new visit): drop it
+    }
+    if (!taken)
+    {
+        // A new clip episode: the gate signals reset with it (the app's
+        // loading bar refills, the transition bar shows until the first frame).
+        clip_ready_.store(false, std::memory_order_release);
+        load_progress_.store(0.0f, std::memory_order_release);
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         clip_id_ = clip.id;
     }
-    const std::vector<std::string> urls = variant_urls(clip);
+    std::vector<std::string> urls = variant_urls(clip);
     if (urls.empty())
     {
         hui::sys::log("[showcase-video] clip %s carries no playable variant", clip.id.c_str());
         return false;
+    }
+    if (taken)
+    {
+        // The warmed variant first; the rest stay as the fallback ladder.
+        const auto it = std::find(urls.begin(), urls.end(), taken->url);
+        if (it == urls.end())
+            taken.reset(); // its URL left the catalog — ignore the warm result
+        else if (it != urls.begin())
+            std::iter_swap(it, urls.begin());
     }
     int variants = 0;
     int profile_skips = 0;
@@ -385,36 +532,53 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
             return false;
 
         // ---- fetch: probe + range reads through the HTTP reader ----
-        media::HttpByteReader reader;
-        if (!reader.open(url))
+        // Heap-owned: the warmed handoff moves its reader + demuxer in
+        // already-opened, and Mp4Stream points at the reader for the whole
+        // feed (the >16 KiB rule keeps both off the stack anyway).
+        std::unique_ptr<media::HttpByteReader> reader;
+        std::unique_ptr<media::Mp4Stream> mp4;
+        if (taken && !taken->consumed && url == taken->url)
         {
-            const std::string host = url_host(url);
-            if (!host.empty())
-                ++host_failures[host];
-            hui::sys::log("[showcase-video] %s unreachable", url.c_str());
-            continue;
+            taken->consumed = true;
+            reader = std::move(taken->reader);
+            mp4 = std::move(taken->mp4);
+            hui::sys::log("[showcase-video][t=%lld] %s: warmed handoff — probe + demux skipped",
+                          log_t(), clip.id.c_str());
         }
+        else
         {
-            const std::string host = url_host(url);
-            if (!host.empty())
-                host_failures[host] = 0; // the host answered: not dead
-        }
-        if (!reader.ranges_honoured())
-            hui::sys::log("[showcase-video] %s ignores ranges — pulling whole file", url.c_str());
-        // A window of a few seconds of clip, so the feed's synchronous
-        // reads miss the network only once per few seconds.
-        reader.set_prefetch(kClipPrefetch);
-        bump_load(0.15f);
+            reader = std::make_unique<media::HttpByteReader>();
+            if (!reader->open(url))
+            {
+                const std::string host = url_host(url);
+                if (!host.empty())
+                    ++host_failures[host];
+                hui::sys::log("[showcase-video] %s unreachable", url.c_str());
+                continue;
+            }
+            {
+                const std::string host = url_host(url);
+                if (!host.empty())
+                    host_failures[host] = 0; // the host answered: not dead
+            }
+            if (!reader->ranges_honoured())
+                hui::sys::log("[showcase-video] %s ignores ranges — pulling whole file",
+                              url.c_str());
+            // A window of a few seconds of clip, so the feed's synchronous
+            // reads miss the network only once per few seconds.
+            reader->set_prefetch(kClipPrefetch);
+            bump_load(0.15f);
 
-        // ---- demux ----
-        media::Mp4Stream mp4;
-        if (!mp4.open(reader))
-        {
-            hui::sys::log("[showcase-video] %s is not a playable MP4", url.c_str());
-            continue;
+            // ---- demux ----
+            mp4 = std::make_unique<media::Mp4Stream>();
+            if (!mp4->open(*reader))
+            {
+                hui::sys::log("[showcase-video] %s is not a playable MP4", url.c_str());
+                continue;
+            }
+            bump_load(0.4f);
         }
-        bump_load(0.4f);
-        const media::Mp4Info &info = mp4.info();
+        const media::Mp4Info &info = mp4->info();
         if (info.video.empty())
         {
             hui::sys::log("[showcase-video] %s carries no video track", url.c_str());
@@ -539,7 +703,7 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                             .count();
                     if (behind_ms > 4 * static_cast<long long>(paced * 1000.0))
                         feed_target = now;
-                    if (!mp4.read_sample(0, sample_idx, au_buf.data(), sref.size))
+                    if (!mp4->read_sample(0, sample_idx, au_buf.data(), sref.size))
                     {
                         hui::sys::log("[showcase-video] sample %zu read failed at %s", sample_idx,
                                       url.c_str());
