@@ -79,25 +79,20 @@ reservations):
 
 ## Current state (2026-12-19)
 
-- Release [`01.000.009`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.009):
-  `PPSA99040.zip` (50,567,172 B, sha256
-  `fc55594a730ad3b8dcd910f9875e34017b19927fba89e39b539b03ab30e76a63`),
-  tag on `7e919c9` (the clang-format-18 fix that unblocked CI; the
-  `contentVersion` bump itself is `c8b1779`). Feature release:
-  `eboot.bin` is
-  `e43153c7d1cd6e671407ab41862690175ff589e1dcf122b95e7ecc5a7a7f292d`
-  (built 2026-12-18; hardware verification of the packaged artifact is
-  still pending — the console was unreachable at publish time). Ships
-  Showcase mode (streamed video backdrop, gold Amiri calligraphy,
-  pink-gold recited-word stamp, Triangle lock), theme presets with a live
-  preview sheet, side-by-side Western/Arabic-Indic numerals, the A-Z
-  language picker with counts and downloaded dots, the bulk audio
-  download queue, the bundled Noto fallback atlas, the logo title art,
-  and the Tahir ul Qadri registry removal (111 translations). Known
-  issue: residual Showcase video jitter (owner-deferred; see
-  [TROUBLESHOOTING.md](TROUBLESHOOTING.md)). Update PR
-  [darkxex/ps5-homebrew-catalog#1894](https://github.com/darkxex/ps5-homebrew-catalog/pull/1894)
-  auto-merged 2026-12-19 (merge commit `76c8dd3`); the store serves 009.
+- Release [`01.000.011`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.011):
+  `PPSA99040.zip` (48,343,490 B, sha256
+  `4ce11499d9d8eddd89e05e34fd398f44c3fad2190eea3f0366f3c30787125299`),
+  tag on `bd4dff0` (the dead-`logo.png` removal; the `contentVersion`
+  bump itself is `818d356`). Verification bump over `01.000.010` — no
+  code change; the packaged `eboot.bin` is
+  `77233a9064dc677010471cce585fba7cff20eab57999fc16c54da1b8c3a7aad7`
+  (55,581,691 B), built clean from the tag commit on 2026-12-19. Update
+  PR [darkxex/ps5-homebrew-catalog#1897](https://github.com/darkxex/ps5-homebrew-catalog/pull/1897)
+  auto-merged 2026-12-19; the store serves 011. Previous release
+  `01.000.009` (feature release, tag `7e919c9`, zip 50,567,172 B, sha256
+  `fc55594a730ad3b8dcd910f9875e34017b19927fba89e39b539b03ab30e76a63`,
+  PR #1894). Carried known issue: residual draw-phase Showcase stutter
+  (open; see [TROUBLESHOOTING.md](TROUBLESHOOTING.md)).
   Note: the tag CI's boilerplate "GitHub release" job failed its
   asset-prep glob check (it has never passed in this repo); the release
   was created manually with `gh release create ... --verify-tag` per the
