@@ -145,7 +145,9 @@ std::string ascii_lower(std::string value)
 
 bool file_exists(const std::string &path)
 {
-    struct stat info{};
+    struct stat info
+    {
+    };
     return stat(path.c_str(), &info) == 0;
 }
 

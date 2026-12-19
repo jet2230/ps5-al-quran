@@ -65,7 +65,9 @@ std::atomic<int> g_pending_cleanups{0};
 
 bool file_size(const std::string &path, long long *size)
 {
-    struct stat info{};
+    struct stat info
+    {
+    };
     if (stat(path.c_str(), &info) != 0)
         return false;
     *size = static_cast<long long>(info.st_size);
@@ -186,7 +188,9 @@ bool RecitationPlayer::init(const std::string &cache_dir, const Reciter &reciter
     // The sandbox's static curl carries no CA store of its own, and the
     // everyayah.com certificate chain only verifies against a real bundle:
     // point it at the one shipped with the app when that file is there.
-    struct stat ca_info{};
+    struct stat ca_info
+    {
+    };
     constexpr const char *kBundle = "/app0/assets/certs/cacert.pem";
     if (stat(kBundle, &ca_info) == 0 && ca_info.st_size > 0)
         ca_path_ = kBundle;
@@ -740,14 +744,18 @@ int an_sockopt(void * /*clientp*/, curl_socket_t fd, curlsocktype purpose)
 {
     if (purpose == CURLSOCKTYPE_IPCXN)
     {
-        struct linger lng{};
+        struct linger lng
+        {
+        };
         lng.l_onoff = 1;
         lng.l_linger = 0;
         setsockopt(fd, SOL_SOCKET, SO_LINGER, &lng, sizeof(lng));
         // Bound any read-driven block — e.g. a TLS shutdown waiting for the
         // peer's close_notify — instead of letting it ride the server's
         // keep-alive timer.
-        struct timeval tv{};
+        struct timeval tv
+        {
+        };
         tv.tv_sec = 2;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }
