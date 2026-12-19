@@ -66,6 +66,10 @@ class App
     long long dbg_rec_lock_us() const;
     long long dbg_rec_total_us() const;
     long long dbg_video_publish_us() const;
+    // Draw-side split of the app.draw phase (2026-12-19 residual jitter):
+    // the whole ShowcaseVideo::draw step, and the GL upload inside it.
+    long long dbg_video_draw_us() const;
+    long long dbg_video_upload_us() const;
     long long dbg_preshape_us() const
     {
         return dbg_preshape_us_;
@@ -480,6 +484,18 @@ class App
     // worker thread. init() failing (no catalog) leaves the themed gradient
     // carrying the screen, exactly as before the feature.
     ShowcaseVideo showcase_video_;
+    // Backdrop mode (owner 2026-12-19: the Siamese Fighting Fish loops
+    // behind the main menu; Showcase keeps the catalog walk). sync_backdrop()
+    // runs every update tick and only acts on a change, so screen hops cost
+    // one start/stop each.
+    enum class BgMode : std::uint8_t
+    {
+        kOff,
+        kHomeFish,
+        kShowcase,
+    };
+    BgMode bg_mode_ = BgMode::kOff;
+    void sync_backdrop();
     // ---- showcase loading gate + lock (owner 2026-12-18) ----
     // The entry gate: nothing but the loading bar until the clip's first
     // frame is ready (or the gate times out, so a dead catalog never strands

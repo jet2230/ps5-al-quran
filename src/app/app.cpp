@@ -30,6 +30,10 @@ namespace
 {
 
 constexpr float kSafeMargin = 96.0f;
+// The home main-menu backdrop (owner 2026-12-19): the Siamese Fighting Fish
+// clip (Amazon Fire OS, Underwater/Fish) loops behind the menu from launch.
+// Catalog id, matched by ShowcaseVideo::start_loop_single.
+constexpr const char *kHomeBgClipId = "content-3fb8f0dc-83e9-43d8-a500-d95364e60fa4";
 // A triangle press shorter than this is a tap (pause/resume); at or above
 // it the hold restarts the current verse from its top.
 constexpr float kTriangleHoldSeconds = 0.6f;
@@ -1113,6 +1117,33 @@ void App::show_theme_custom()
     theme_custom_.enter();
 }
 
+// The backdrop follows the screen: home loops the fish clip (owner
+// 2026-12-19), Showcase keeps the catalog walk, every other screen rests.
+void App::sync_backdrop()
+{
+    switch (screen_)
+    {
+    case Screen::kHome:
+        // Launch lands here, so the fish clip starts with the app; every
+        // return to the menu restarts it (a showcase visit took the worker).
+        if (bg_mode_ != BgMode::kHomeFish)
+        {
+            bg_mode_ = BgMode::kHomeFish;
+            showcase_video_.start_loop_single(kHomeBgClipId);
+        }
+        return;
+    case Screen::kShowcase:
+        return; // show_showcase() owns the catalog walk
+    default:
+        if (bg_mode_ != BgMode::kOff)
+        {
+            bg_mode_ = BgMode::kOff;
+            showcase_video_.stop();
+        }
+        return;
+    }
+}
+
 // The showcase (owner 2026-12-17: "where is the showcase setting, it should
 // be a option on the main menu"). The cursor opens where the recitation
 // already is, or at the reader's saved place when the player is idle — and
@@ -1145,6 +1176,7 @@ void App::show_showcase()
     showcase_lock_hold_ = 0.0f;
     showcase_lock_hint_s_ = 0.0f;
     showcase_video_.start();
+    bg_mode_ = BgMode::kShowcase;
     if (recitation_ != nullptr && recitation_->state() == RecitationPlayer::State::kIdle)
     {
         recitation_->play(showcase_sura_, showcase_aya_);
@@ -2901,10 +2933,24 @@ long long App::dbg_video_publish_us() const
     return showcase_video_.dbg_publish_us_.load();
 }
 
+long long App::dbg_video_draw_us() const
+{
+    return showcase_video_.dbg_draw_us_.load();
+}
+
+long long App::dbg_video_upload_us() const
+{
+    return showcase_video_.dbg_upload_us_.load();
+}
+
 void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feedback)
 {
     using hui::Action;
     using hui::InputFrame;
+
+    // The backdrop follows the screen: home loops the fish clip, Showcase
+    // walks the catalog (show_showcase owns that), every other screen rests.
+    sync_backdrop();
 
     // Frame-stall watchdog: measures the REAL frame time here, because the
     // dt that arrives is clamped to 50 ms in the main loop (animation
@@ -4114,6 +4160,9 @@ void App::draw(hui::ui::Canvas &canvas, float time)
     {
     case Screen::kHome:
     {
+        // The fish backdrop (owner 2026-12-19) sits behind everything: the
+        // quad goes in first, the logo/title/list/hints ride on top.
+        showcase_video_.draw(list);
         // One display title, risen and faded in over the first moments after
         // launch; `time` is seconds since the frame loop started. Gold in
         // both scripts (owner 2026-12-18: the plain white face read dull

@@ -8,8 +8,10 @@
 
 #include "app/showcase_video.hpp"
 
+#include "core/diag.hpp"
 #include "core/save_file.hpp"
 #include "gfx/draw_list.hpp"
+#include "gfx/gl_program.hpp"
 #include "media/annexb.hpp"
 #include "media/http_byte_reader.hpp"
 #include "media/mp4_stream.hpp"
@@ -21,6 +23,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <random>
@@ -38,6 +42,42 @@ constexpr float kVideoDim = 0.85f;
 // the same cap the bulk download worker uses; a dead host must not spin.
 // Reaching it is a COOLDOWN, not a quit (see worker_loop).
 constexpr int kMaxConsecutiveFailures = 5;
+
+// NV12 -> RGB conversion quad. The sources carry no #version line; the kit
+// prepends "#version 460 core". Mirrors media/nv12_convert.cpp (BT.709
+// limited range, clamped); the UV texture is RG8, so r = Cb and g = Cr.
+const char *kVideoVertSrc = R"(
+out vec2 v_uv;
+void main()
+{
+    // Full-screen strip derived from gl_VertexID: no vertex attributes at
+    // all, so the program cannot be mis-wired by attribute locations and no
+    // VAO layout is involved (the stack's linker picks locations freely).
+    vec2 t = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+    v_uv = t;
+    gl_Position = vec4(t * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+const char *kVideoFragSrc = R"(
+in vec2 v_uv;
+out vec4 o_color;
+uniform sampler2D u_y;
+uniform sampler2D u_uv;
+uniform vec2 u_uv_scale;
+uniform vec2 u_uv_offset;
+void main()
+{
+    vec2 uv = v_uv * u_uv_scale + u_uv_offset;
+    float y = (texture(u_y, uv).r - 0.0627451) * 1.1643836;
+    float cb = texture(u_uv, uv).r - 0.5;
+    float cr = texture(u_uv, uv).g - 0.5;
+    float r = y + 1.7929 * cr;
+    float g = y - 0.2132 * cb - 0.5326 * cr;
+    float b = y + 2.1124 * cb;
+    o_color = vec4(clamp(vec3(r, g, b), 0.0, 1.0), 1.0);
+}
+)";
 // The dead-host breaker: a host that refused the probe this many times is
 // skipped without a request for the rest of the session. Two, because one
 // refusal can be a transient blip.
@@ -175,14 +215,13 @@ bool ShowcaseVideo::init(std::string *error)
             *error = "catalog empty";
         return false;
     }
-    // The ring slots are heap vectors (the >16 KiB rule: never on a thread
-    // stack) — allocate them once, here on the frame thread at startup.
-    for (auto &slot : slots_)
-        slot.rgba.assign(static_cast<std::size_t>(kFrameW) * kFrameH * 4u, 0);
+    // Ring slots hold pitched NV12 now; the vectors size themselves at the
+    // first publish (heap, per the >16 KiB rule).
     worker_running_.store(true, std::memory_order_release);
     worker_ = std::thread(&ShowcaseVideo::worker_loop, this);
     warmer_ = std::thread(&ShowcaseVideo::warmer_loop, this);
     hui::sys::log("[showcase-video] catalog loaded: %zu clips", catalog_.size());
+    write_diag("=== init, catalog %zu clips", catalog_.size());
     return true;
 }
 
@@ -194,6 +233,32 @@ void ShowcaseVideo::start()
         std::shuffle(queue_.begin(), queue_.end(), std::mt19937{seed_from_clock()});
     }
     generation_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+bool ShowcaseVideo::start_loop_single(const std::string &clip_id)
+{
+    media::ClipEntry found;
+    bool ok = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const media::ClipEntry &clip : catalog_)
+        {
+            if (clip.id == clip_id)
+            {
+                found = clip;
+                ok = true;
+                break;
+            }
+        }
+        queue_ = ok ? std::vector<media::ClipEntry>{found} : std::vector<media::ClipEntry>{};
+    }
+    if (!ok)
+    {
+        hui::sys::log("[showcase-video] loop-single clip %s not in catalog", clip_id.c_str());
+        return false;
+    }
+    generation_.fetch_add(1, std::memory_order_acq_rel);
+    return true;
 }
 
 void ShowcaseVideo::stop()
@@ -703,12 +768,14 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                             .count();
                     if (behind_ms > 4 * static_cast<long long>(paced * 1000.0))
                         feed_target = now;
+                    const auto w0 = Clock::now();
                     if (!mp4->read_sample(0, sample_idx, au_buf.data(), sref.size))
                     {
                         hui::sys::log("[showcase-video] sample %zu read failed at %s", sample_idx,
                                       url.c_str());
                         return false;
                     }
+                    const auto w1 = Clock::now();
                     const std::size_t annexb_n = media::to_annexb(
                         au_buf.data(), sref.size, bc, annexb_buf.data(), annexb_buf.size());
                     if (annexb_n == 0)
@@ -721,6 +788,19 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                         hui::sys::log("[showcase-video] decoder fatal on send (%s)", url.c_str());
                         return false;
                     }
+                    const auto w2 = Clock::now();
+                    // Worker-step attribution: the publish-gap detector
+                    // (2026-12-19) shows a ~270 ms worker freeze every GOP;
+                    // these timers name the step that owns it.
+                    const auto step_ms = [](const Clock::time_point a, const Clock::time_point b) {
+                        return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+                    };
+                    if (step_ms(w0, w1) > 100)
+                        write_diag("worker read stall %lld ms at sample %zu",
+                                   static_cast<long long>(step_ms(w0, w1)), sample_idx);
+                    if (step_ms(w1, w2) > 100)
+                        write_diag("worker send stall %lld ms at sample %zu",
+                                   static_cast<long long>(step_ms(w1, w2)), sample_idx);
                     feed_target += std::chrono::duration_cast<Clock::duration>(
                         std::chrono::duration<double>(paced));
                     ++sample_idx;
@@ -734,7 +814,13 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
             }
 
             media::VdecFrame frame;
+            const auto r0 = Clock::now();
             const int r = vdec.receive(&frame);
+            const auto r1 = Clock::now();
+            const long long recv_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(r1 - r0).count();
+            if (recv_ms > 100)
+                write_diag("worker recv stall %lld ms at sample %zu", recv_ms, sample_idx);
             if (r == 1)
             {
                 if (frame.data != nullptr)
@@ -753,6 +839,12 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                                       "(coded %ux%u ypitch %u)",
                                       log_t(), clip.id.c_str(), frame.width, frame.height,
                                       frame.y_pitch);
+                        if (!diag_[3])
+                        {
+                            diag_[3] = true;
+                            write_diag("worker first frame %s coded=%ux%u pitch=%u",
+                                       clip.id.c_str(), frame.width, frame.height, frame.y_pitch);
+                        }
                     }
                 }
             }
@@ -825,16 +917,58 @@ bool ShowcaseVideo::publish_frame(const media::VdecFrame &frame, std::uint32_t d
     const int slot = static_cast<int>(w % static_cast<std::uint64_t>(kRingSlots));
     // Never overwrite the slot the frame thread may still be uploading (the
     // guard only bites when the presenter lags a full ring behind).
+    const auto g0 = std::chrono::steady_clock::now();
     while (reading_slot_.load(std::memory_order_acquire) == slot)
     {
         if (generation_.load(std::memory_order_acquire) != generation)
             return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    // Cover-fit the decoded picture (coded size in, display size for the
-    // aspect, MB-padded height for the UV offset) into the 1920x1080 slot.
-    media::nv12_to_rgba_cover(frame.data, display_w, display_h, frame.height, frame.y_pitch,
-                              slots_[slot].rgba.data(), kFrameW, kFrameH);
+    const long long guard_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g0)
+            .count();
+    if (guard_ms > 50)
+        write_diag("guard wait %lld ms at w=%llu", guard_ms, static_cast<unsigned long long>(w));
+    // Publish the decoded picture as pitched NV12: the frame thread's shader
+    // converts, so this thread only pays the plane memcpy. The old scalar
+    // NV12->RGBA loop cost ~34 ms here AND an 8.3 MB immediate upload cost
+    // ~15 ms of driver CPU on the frame thread every video frame — that
+    // pair is the home-fish stutter (owner 2026-12-19). NV12 halves the bus
+    // bytes and keeps every source pixel (no re-encode).
+    const std::uint32_t pitch_c = frame.c_pitch != 0 ? frame.c_pitch : frame.y_pitch;
+    Slot &s = slots_[slot];
+    const std::size_t y_bytes = static_cast<std::size_t>(frame.y_pitch) * frame.height;
+    const std::size_t uv_rows = (frame.height + 1) / 2;
+    s.nv12.resize(y_bytes + static_cast<std::size_t>(pitch_c) * uv_rows);
+    for (std::uint32_t row = 0; row < frame.height; ++row)
+        std::memcpy(&s.nv12[static_cast<std::size_t>(row) * frame.y_pitch],
+                    &frame.data[static_cast<std::size_t>(row) * frame.y_pitch], frame.width);
+    const std::uint8_t *uv_src = frame.data + y_bytes;
+    for (std::size_t row = 0; row < uv_rows; ++row)
+        std::memcpy(&s.nv12[y_bytes + row * pitch_c], &uv_src[row * pitch_c], frame.width);
+    s.src_w = display_w;
+    s.src_h = display_h;
+    s.coded_w = frame.width;
+    s.coded_h = frame.height;
+    s.y_pitch = frame.y_pitch;
+    if (!diag_[1])
+    {
+        diag_[1] = true;
+        write_diag("first publish w=%llu src=%ux%u coded=%ux%u pitch=%u",
+                   static_cast<unsigned long long>(w), display_w, display_h, frame.width,
+                   frame.height, frame.y_pitch);
+    }
+    // Video-side freeze detector: a publish gap means the ring ran dry or
+    // the worker stalled — the stutter's fingerprint regardless of the main
+    // thread's own stall watchdog.
+    const std::int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+    const std::int64_t last_ms = last_pub_ms_;
+    if (last_ms != 0 && now_ms - last_ms > 100)
+        write_diag("publish gap %lld ms at w=%llu", static_cast<long long>(now_ms - last_ms),
+                   static_cast<unsigned long long>(w));
+    last_pub_ms_ = now_ms;
     dbg_publish_us_.store(
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
             .count());
@@ -855,6 +989,16 @@ bool ShowcaseVideo::publish_frame(const media::VdecFrame &frame, std::uint32_t d
 
 void ShowcaseVideo::draw(hui::gfx::DrawList &list)
 {
+    // Frame-thread cost of the whole backdrop step, for the stall breakdown.
+    const auto t0 = std::chrono::steady_clock::now();
+    draw_impl(list);
+    dbg_draw_us_.store(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+            .count());
+}
+
+void ShowcaseVideo::draw_impl(hui::gfx::DrawList &list)
+{
     if (state_.load(std::memory_order_acquire) != static_cast<std::uint8_t>(State::kPlaying))
         return;
     const std::uint64_t w = written_.load(std::memory_order_acquire);
@@ -862,44 +1006,234 @@ void ShowcaseVideo::draw(hui::gfx::DrawList &list)
         return; // no frame yet — the gradient backdrop carries
     const std::uint64_t latest = w - 1;
     const int slot = static_cast<int>(latest % static_cast<std::uint64_t>(kRingSlots));
-    if (slots_[slot].rgba.empty())
+    const Slot &s = slots_[slot];
+    if (!diag_[2])
+    {
+        diag_[2] = true;
+        write_diag("draw first state=%u w=%llu slot=%d nv12=%zu",
+                   static_cast<unsigned int>(state_.load(std::memory_order_acquire)),
+                   static_cast<unsigned long long>(w), slot, s.nv12.size());
+    }
+    if (s.nv12.empty())
         return;
-    const std::uint8_t *pixels = slots_[slot].rgba.data();
 
     // Upload only when there is something new (the first frame always is);
     // between clips the texture holds the last frame, so the backdrop
     // freezes for the switch instead of flashing the gradient. The
     // reading_slot_ guard spans the whole GL read: the worker's tail drain
     // publishes in bursts and must never overwrite the slot mid-upload.
-    const bool upload = texture_ == 0 || latest != last_drawn_;
+    const bool upload = latest != last_drawn_;
     if (upload)
     {
+        const auto u0 = std::chrono::steady_clock::now();
         reading_slot_.store(slot, std::memory_order_release);
-        if (texture_ == 0)
+        if (!ensure_video_gl(s))
+            upload_rgba_fallback(s);
+        else
+            render_convert();
+        reading_slot_.store(-1, std::memory_order_release);
+        dbg_upload_us_.store(std::chrono::duration_cast<std::chrono::microseconds>(
+                                 std::chrono::steady_clock::now() - u0)
+                                 .count());
+    }
+    else
+    {
+        dbg_upload_us_.store(0);
+    }
+    last_drawn_ = latest;
+
+    if (video_prog_ != 0)
+    {
+        // The converted frame rides the kit's batch — the same proven path
+        // the original build used, queued first so the menu lands on top.
+        list.image(conv_tex_,
+                   {0.0f, 0.0f, static_cast<float>(kFrameW), static_cast<float>(kFrameH)},
+                   hui::gfx::kFullUv, {1.0f, 1.0f, 1.0f, kVideoDim});
+        return;
+    }
+    // Full-screen quad, slightly dimmed so the verse overlay stays readable.
+    list.image(texture_, {0.0f, 0.0f, static_cast<float>(kFrameW), static_cast<float>(kFrameH)},
+               hui::gfx::kFullUv, {1.0f, 1.0f, 1.0f, kVideoDim});
+}
+
+bool ShowcaseVideo::ensure_video_gl(const Slot &slot)
+{
+    if (!video_prog_tried_)
+    {
+        video_prog_tried_ = true;
+        video_prog_ = hui::gfx::build_program("nv12-video", kVideoVertSrc, kVideoFragSrc);
+        if (video_prog_ != 0)
         {
-            glGenTextures(1, &texture_);
-            glBindTexture(GL_TEXTURE_2D, texture_);
+            loc_y_ = glGetUniformLocation(video_prog_, "u_y");
+            loc_uv_ = glGetUniformLocation(video_prog_, "u_uv");
+            loc_uv_scale_ = glGetUniformLocation(video_prog_, "u_uv_scale");
+            loc_uv_offset_ = glGetUniformLocation(video_prog_, "u_uv_offset");
+            // The shader reads gl_VertexID and needs no attributes, but the
+            // core profile still refuses a draw with no VAO bound (diag
+            // 2026-12-19: glerr 0x502 on drawArrays) — bind an empty one.
+            glGenVertexArrays(1, &video_vao_);
+            // Offscreen RGBA target for the convert pass.
+            glGenFramebuffers(1, &conv_fbo_);
+            glGenTextures(1, &conv_tex_);
+            glBindTexture(GL_TEXTURE_2D, conv_tex_);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(kFrameW),
-                         static_cast<GLsizei>(kFrameH), 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                         static_cast<GLsizei>(kFrameH), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindFramebuffer(GL_FRAMEBUFFER, conv_fbo_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, conv_tex_,
+                                   0);
+            const unsigned int status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            write_diag("conv fbo=%u status=0x%x", static_cast<unsigned int>(conv_fbo_), status);
+            if (status != GL_FRAMEBUFFER_COMPLETE)
+            {
+                hui::sys::log("[showcase-video] conv FBO incomplete (0x%x) — CPU convert path",
+                              status);
+                video_prog_ = 0;
+            }
+            else
+            {
+                hui::sys::log("[showcase-video] NV12 shader path active");
+            }
         }
         else
         {
-            glBindTexture(GL_TEXTURE_2D, texture_);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(kFrameW),
-                            static_cast<GLsizei>(kFrameH), GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            hui::sys::log("[showcase-video] NV12 shader failed to build — CPU convert path");
         }
-        reading_slot_.store(-1, std::memory_order_release);
+        write_diag("prog=%u", static_cast<unsigned int>(video_prog_));
     }
-    last_drawn_ = latest;
+    if (video_prog_ == 0)
+        return false;
 
-    // Full-screen quad, slightly dimmed so the verse overlay stays readable.
-    list.image(texture_, {0.0f, 0.0f, static_cast<float>(kFrameW), static_cast<float>(kFrameH)},
-               hui::gfx::kFullUv, {1.0f, 1.0f, 1.0f, kVideoDim});
+    // Plane textures: R8 luma + RG8 chroma, reallocated when the clip's
+    // coded geometry changes (row pitch included).
+    if (tex_w_ != slot.coded_w || tex_h_ != slot.coded_h || tex_pitch_ != slot.y_pitch)
+    {
+        tex_w_ = slot.coded_w;
+        tex_h_ = slot.coded_h;
+        tex_pitch_ = slot.y_pitch;
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glGenTextures(1, &y_tex_);
+        glBindTexture(GL_TEXTURE_2D, y_tex_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, static_cast<GLsizei>(slot.coded_w),
+                     static_cast<GLsizei>(slot.coded_h), 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenTextures(1, &uv_tex_);
+        glBindTexture(GL_TEXTURE_2D, uv_tex_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, static_cast<GLsizei>((slot.coded_w + 1) / 2),
+                     static_cast<GLsizei>((slot.coded_h + 1) / 2), 0, GL_RG, GL_UNSIGNED_BYTE,
+                     nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    // Cover-crop mapping: screen-normalised uv -> coded-plane-normalised uv,
+    // mirroring nv12_to_rgba_cover's centre crop.
+    if (slot.src_w != 0 && slot.src_h != 0)
+    {
+        const double scale = std::max(static_cast<double>(kFrameW) / slot.src_w,
+                                      static_cast<double>(kFrameH) / slot.src_h);
+        const double vis_w = static_cast<double>(kFrameW) / scale;
+        const double vis_h = static_cast<double>(kFrameH) / scale;
+        const double off_x = (static_cast<double>(slot.src_w) - vis_w) * 0.5;
+        const double off_y = (static_cast<double>(slot.src_h) - vis_h) * 0.5;
+        uv_scale_[0] = static_cast<float>(static_cast<double>(kFrameW) / (scale * slot.src_w));
+        uv_scale_[1] = static_cast<float>(static_cast<double>(kFrameH) / (scale * slot.src_h));
+        uv_offset_[0] = static_cast<float>(off_x / slot.src_w);
+        uv_offset_[1] = static_cast<float>(off_y / slot.src_h);
+    }
+
+    // Upload both planes with their row pitches; ~4.2 MB total instead of
+    // 8.3, and the driver copy stays inside the vblank budget.
+    const std::size_t y_bytes = static_cast<std::size_t>(slot.y_pitch) * slot.coded_h;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    // Row length is in PIXELS of the upload format: R8 takes the byte pitch,
+    // RG8 takes half of it (two bytes per pixel).
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLsizei>(slot.y_pitch));
+    glBindTexture(GL_TEXTURE_2D, y_tex_);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(slot.coded_w),
+                    static_cast<GLsizei>(slot.coded_h), GL_RED, GL_UNSIGNED_BYTE, slot.nv12.data());
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLsizei>(slot.y_pitch / 2));
+    glBindTexture(GL_TEXTURE_2D, uv_tex_);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>((slot.coded_w + 1) / 2),
+                    static_cast<GLsizei>((slot.coded_h + 1) / 2), GL_RG, GL_UNSIGNED_BYTE,
+                    slot.nv12.data() + y_bytes);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (!diag_[0])
+    {
+        diag_[0] = true;
+        write_diag("upload glerr=0x%x w=%u h=%u pitch=%u", static_cast<unsigned int>(glGetError()),
+                   slot.coded_w, slot.coded_h, slot.y_pitch);
+    }
+    return true;
+}
+
+void ShowcaseVideo::render_convert()
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, conv_fbo_);
+    glViewport(0, 0, static_cast<GLsizei>(kFrameW), static_cast<GLsizei>(kFrameH));
+    glUseProgram(video_prog_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, y_tex_);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, uv_tex_);
+    glUniform1i(loc_y_, 0);
+    glUniform1i(loc_uv_, 1);
+    glUniform2f(loc_uv_scale_, uv_scale_[0], uv_scale_[1]);
+    glUniform2f(loc_uv_offset_, uv_offset_[0], uv_offset_[1]);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glBindVertexArray(video_vao_);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindVertexArray(0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glActiveTexture(GL_TEXTURE0);
+    if (!quad_logged_)
+    {
+        quad_logged_ = true;
+        const unsigned int err = static_cast<unsigned int>(glGetError());
+        hui::sys::log("[showcase-video] first convert pass run, glerr=0x%x", err);
+        write_diag("convert glerr=0x%x", err);
+    }
+}
+
+void ShowcaseVideo::upload_rgba_fallback(const Slot &slot)
+{
+    if (rgba_fallback_.size() != static_cast<std::size_t>(kFrameW) * kFrameH * 4u)
+        rgba_fallback_.resize(static_cast<std::size_t>(kFrameW) * kFrameH * 4u);
+    media::nv12_to_rgba_cover(slot.nv12.data(), slot.src_w, slot.src_h, slot.coded_h, slot.y_pitch,
+                              rgba_fallback_.data(), kFrameW, kFrameH);
+    if (texture_ == 0)
+    {
+        glGenTextures(1, &texture_);
+        glBindTexture(GL_TEXTURE_2D, texture_);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(kFrameW),
+                     static_cast<GLsizei>(kFrameH), 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     rgba_fallback_.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    else
+    {
+        glBindTexture(GL_TEXTURE_2D, texture_);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(kFrameW),
+                        static_cast<GLsizei>(kFrameH), GL_RGBA, GL_UNSIGNED_BYTE,
+                        rgba_fallback_.data());
+    }
 }
 
 } // namespace alquran

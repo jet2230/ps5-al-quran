@@ -328,6 +328,30 @@ bool HttpByteReader::read(std::uint64_t pos, void *dst, std::size_t n)
         return true;
     }
 
+    // Straddle: a read crossing the window's end into the read-ahead window.
+    // Splice both halves without a request — blocking here on a fresh GET was
+    // the ~235 ms GOP-periodic freeze the 2026-12-19 worker-read-stall diag
+    // named: the sample straddling a window boundary used to pay a round trip
+    // even though the helper thread had the next bytes parked.
+    if (window_.valid && pos < window_.pos + window_.data.size() &&
+        pos + n > window_.pos + window_.data.size())
+    {
+        std::lock_guard<std::mutex> g(fetch_mtx_);
+        const std::uint64_t w_end = window_.pos + window_.data.size();
+        if (next_valid_ && next_pos_ == w_end && pos + n <= next_pos_ + next_data_.size())
+        {
+            const std::size_t head = static_cast<std::size_t>(w_end - pos);
+            std::memcpy(dst, window_.data.data() + (pos - window_.pos), head);
+            std::memcpy(static_cast<std::uint8_t *>(dst) + head, next_data_.data(), n - head);
+            window_.pos = w_end;
+            window_.data = std::move(next_data_);
+            window_.valid = true;
+            next_valid_ = false;
+            fetch_armed_.store(true, std::memory_order_release);
+            return true;
+        }
+    }
+
     // Miss. First the read-ahead: if the helper already fetched the region
     // this read needs, swap it in and stay off the network — that swap is
     // what keeps the ambient backdrop moving through the ~10-15 s window

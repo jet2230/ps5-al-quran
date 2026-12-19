@@ -88,6 +88,11 @@ class ShowcaseVideo
     // catalog, one clip at a time, reshuffling when the queue drains. Safe
     // to call while playing (switches clips) and while stopped.
     void start();
+    // Runs ONE catalog clip on an endless loop (the home main-menu backdrop,
+    // owner 2026-12-19: the Siamese Fighting Fish). Replaces whatever the
+    // worker was serving; the reshuffle path replays a single-clip queue
+    // forever. False when the id is not in the catalog (gradient carries).
+    bool start_loop_single(const std::string &clip_id);
     // Stops the backdrop: the worker parks at its next boundary, the ring is
     // dropped and draw() draws nothing (the app's gradient backdrop shows
     // through). Does not join the worker thread — that outlives the screen.
@@ -132,9 +137,15 @@ class ShowcaseVideo
     // Jitter forensics (owner 2026-12-18): microseconds the last publish
     // spent in the NV12->RGBA convert — the worker-side CPU hog suspect.
     std::atomic<long long> dbg_publish_us_{0};
+    // Draw-side jitter forensics (owner 2026-12-19 residual): microseconds
+    // the last frame-thread draw() spent overall, and how much of that was
+    // the GL texture upload — the two candidates inside the app.draw phase.
+    std::atomic<long long> dbg_draw_us_{0};
+    std::atomic<long long> dbg_upload_us_{0};
 
   private:
     void worker_loop();
+    void draw_impl(hui::gfx::DrawList &list);
     // One clip's whole life: variant fallback → probe → demux → decode loop.
     // Returns false when the clip could not be played (the worker tries the
     // next); a generation change mid-clip also returns false, which the
@@ -186,8 +197,26 @@ class ShowcaseVideo
     static constexpr std::uint32_t kFrameH = 1080;
     struct Slot
     {
-        std::vector<std::uint8_t> rgba; // kFrameW*kFrameH*4, cover-converted
+        std::vector<std::uint8_t> nv12; // coded luma+chroma planes, row pitch included
+        std::uint32_t src_w = 0;        // display size (aspect + cover crop)
+        std::uint32_t src_h = 0;
+        std::uint32_t coded_w = 0; // coded luma width (texture width)
+        std::uint32_t coded_h = 0; // MB-padded luma height (UV plane offset)
+        std::uint32_t y_pitch = 0; // luma and chroma row stride in bytes
     };
+
+    // NV12 shader path: compile the conversion program lazily, (re)allocate
+    // the plane textures and upload the new frame. Returns false when the
+    // stack cannot compile the program — the caller then falls back to the
+    // CPU convert + RGBA texture.
+    bool ensure_video_gl(const Slot &slot);
+    // Offscreen conversion pass: the shader writes an RGBA texture of this
+    // frame; the kit's batch then presents it through the proven path (an
+    // immediate draw here lands on a target the runtime never presents —
+    // diag 2026-12-19: draw glerr 0 but nothing on screen).
+    void render_convert();
+    // CPU fallback: convert the slot to RGBA and upload it as texture_.
+    void upload_rgba_fallback(const Slot &slot);
 
     std::vector<media::ClipEntry> catalog_; // immutable after init
     std::vector<media::ClipEntry> queue_;   // shuffled order, written by start()
@@ -204,6 +233,32 @@ class ShowcaseVideo
     std::atomic<int> reading_slot_{-1};     // frame thread: slot in flight
     std::uint64_t last_drawn_ = ~0ull;      // frame thread only
     std::uint32_t texture_ = 0;             // GL name, frame thread only
+    // NV12-to-RGB shader path: the frame thread uploads the coded planes
+    // (half the bytes of RGBA) and the fragment shader converts, which keeps
+    // the per-frame driver copy inside the vblank budget (owner 2026-12-19:
+    // home-fish stutter). video_prog_ == 0 means the stack could not compile
+    // it; upload_rgba_fallback() + list.image() then carry the old path.
+    std::uint32_t video_prog_ = 0;
+    std::uint32_t video_vao_ =
+        0;                       // empty VAO: core profile refuses attribute-less draws without one
+    std::uint32_t y_tex_ = 0;    // luma plane (R8)
+    std::uint32_t uv_tex_ = 0;   // chroma plane (RG8)
+    std::uint32_t conv_fbo_ = 0; // offscreen target for the NV12 convert
+    std::uint32_t conv_tex_ = 0; // converted RGBA the kit batch presents
+    std::int32_t loc_y_ = -1;
+    std::int32_t loc_uv_ = -1;
+    std::int32_t loc_uv_scale_ = -1;
+    std::int32_t loc_uv_offset_ = -1;
+    std::uint32_t tex_w_ = 0; // coded geometry the current textures hold
+    std::uint32_t tex_h_ = 0;
+    std::uint32_t tex_pitch_ = 0;
+    bool video_prog_tried_ = false;
+    bool quad_logged_ = false;                    // one-shot: first quad draw logs its GL error
+    bool diag_[4] = {false, false, false, false}; // one-shot diag-file lines
+    float uv_scale_[2] = {1.0f, 1.0f};            // cover-crop mapping, set per upload
+    float uv_offset_[2] = {0.0f, 0.0f};
+    std::vector<std::uint8_t> rgba_fallback_; // CPU convert when no shader path
+    std::int64_t last_pub_ms_ = 0;            // worker only: publish-gap detector
 
     std::thread worker_;
     std::atomic<bool> worker_running_{false};

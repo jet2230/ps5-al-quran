@@ -7,6 +7,7 @@
 #include "app/app.hpp"
 #include "audio/cues.hpp"
 #include "audio/mixer.hpp"
+#include "core/diag.hpp"
 #include "core/input.hpp"
 #include "core/save_file.hpp"
 #include "gfx/renderer.hpp"
@@ -64,6 +65,9 @@ int main()
         hui::sys::park();
     }
     hui::sys::log("[alquran] display %dx%d", display.width(), display.height());
+    // Build fingerprint (skill rule: name the build that ran before
+    // re-debugging a report): home-fish backdrop + draw-side split, 2026-12-19.
+    hui::sys::log("[alquran] build fingerprint: homebg-vidupl 2026-12-19");
 
     hui::gfx::Renderer renderer;
     hui::gfx::Font regular;
@@ -229,20 +233,56 @@ int main()
             const long long j_tot = app.dbg_rec_total_us();
             const long long j_pub = app.dbg_video_publish_us();
             const long long j_pre = app.dbg_preshape_us();
-            hui::sys::log("[main] stall breakdown: total=%lld ms  pad=%lld  tracker=%lld  "
+            // Draw-side split (2026-12-19 residual): the ShowcaseVideo::draw
+            // step and the GL upload inside it — the rest of draw= is the
+            // draw-list build (or preemption the timers cannot see).
+            const long long j_vid = app.dbg_video_draw_us();
+            const long long j_upl = app.dbg_video_upload_us();
+            // Boot-epoch ms (same clock as the worker's [t=] lines) so a
+            // stall and the worker events around it can be placed on one
+            // timeline when hunting a periodic hitch.
+            const long long j_t = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch())
+                                      .count();
+            hui::sys::log("[main] stall breakdown: t=%lld ms  total=%lld ms  pad=%lld  "
+                          "tracker=%lld  "
                           "update=%lld  cues=%lld  draw=%lld  present=%lld  "
-                          "rec_lock=%lld  rec_tot=%lld  vid_pub=%lld  pre=%lld",
-                          static_cast<long long>(work_us / 1000),
+                          "rec_lock=%lld  rec_tot=%lld  vid_pub=%lld  pre=%lld  "
+                          "vid=%lld  upl=%lld",
+                          j_t, static_cast<long long>(work_us / 1000),
                           static_cast<long long>((t_pad - t_frame) / 1000),
                           static_cast<long long>((t_tracker - t_pad) / 1000),
                           static_cast<long long>((t_update - t_tracker) / 1000),
                           static_cast<long long>((t_cues - t_update) / 1000),
                           static_cast<long long>((t_draw - t_cues) / 1000),
                           static_cast<long long>((t_present - t_draw) / 1000), j_lock, j_tot, j_pub,
-                          j_pre);
+                          j_pre, j_vid, j_upl);
             // The log stream is buffered now (runtime_shims.c); freeze
             // evidence must reach the volume even if the next frame dies.
             std::fflush(stdout);
+            // Same evidence to the unbuffered diag file: short sessions lose
+            // the buffered log with its buffer.
+            alquran::write_diag("stall t=%lld total=%lld draw=%lld present=%lld upl=%lld "
+                                "vid_pub=%lld vid=%lld",
+                                j_t, static_cast<long long>(work_us / 1000),
+                                static_cast<long long>((t_draw - t_cues) / 1000),
+                                static_cast<long long>((t_present - t_draw) / 1000), j_upl, j_pub,
+                                j_vid);
+        }
+
+        // 5 s frame-cadence window: sub-150 ms judder never trips the stall
+        // watchdog, so the window max turns "it stutters" into a number.
+        static long long win_start_us = 0;
+        static long long win_max_us = 0;
+        if (win_start_us == 0)
+            win_start_us = now;
+        if (work_us > win_max_us)
+            win_max_us = work_us;
+        if (now - win_start_us >= 5000000)
+        {
+            alquran::write_diag("5s window: max frame %lld ms", win_max_us / 1000);
+            win_start_us = now;
+            win_max_us = 0;
         }
 
         // The launch picture stays until the first frame is on screen.
