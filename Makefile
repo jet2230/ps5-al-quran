@@ -38,6 +38,10 @@ export TITLE_ID APP_NAME APP_CATEGORY CONTENT_SUFFIX
 UI_KIT := .deps/ui-kit/stage
 OPENGL_SDK := .deps/ps5-opengl/current
 APP_DEFINITIONS += GL_GLEXT_PROTOTYPES=1
+# The vendored update-check module compiles network-free on the app side: the
+# app checks GitHub releases itself (updater.cpp); only the kit's check_self
+# pulls the module in, for its version and JSON parsers.
+APP_DEFINITIONS += UPDATE_CHECK_NO_NETWORK=1
 APP_INCLUDE_PATHS += src $(UI_KIT)/src $(OPENGL_SDK)/include
 APP_INCLUDE_PATHS += .deps/harfbuzz-12.3.2/src vendor/stb
 APP_STATIC_ARCHIVES += .deps/ps5-opengl/libps5opengl-group.a
@@ -61,7 +65,7 @@ HOST_SHOWCASE_TEST := build/tests/showcase/showcase_tests
 SQLITE_HOST_DIR := .deps/sqlite-host/sqlite-amalgamation-3510100
 SQLITE_HOST_OBJ := $(SQLITE_HOST_DIR)/sqlite3.o
 
-.PHONY: all app build init doctor test test-deps test-unit test-integration libc deps pacbrew pacbrew-list opengl assets-check format format-check tidy lint check deploy undeploy clean distclean help
+.PHONY: all app build init doctor test test-deps test-unit test-integration libc deps pacbrew pacbrew-list opengl self-update-helper assets-check format format-check tidy lint check deploy undeploy clean distclean help
 
 all: app
 build: app
@@ -211,6 +215,10 @@ $(RUNTIME): $(RUNTIME_INPUTS)
 opengl:
 	@printf '%s\n' '==> [opengl] Preparing the ps5-opengl SDK link group'
 	@bash tools/prepare-opengl.sh
+
+self-update-helper:
+	@printf '%s\n' '==> [self-update] Building the update helper payload'
+	@bash tools/build-self-update-helper.sh
 
 app: $(RUNTIME) opengl
 	@printf '%s\n' '==> [app] Compiling, linking, signing, and assembling the app folder'

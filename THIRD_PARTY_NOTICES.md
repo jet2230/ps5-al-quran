@@ -85,6 +85,19 @@ Open Font License 1.1 (texts in `assets/licenses/`):
   backdrop (owner request 2026-12-18); the Mushaf keeps the bundled Uthmani
   face.
 
+## Self-update
+
+- **Self-update kit and helper** — derived from the Prospero Store
+  (ps5-native-app-boilerplate) self-update kit, its helper payload and the
+  update-check module. Copyright (C) 2026 BlackBearReloaded. License:
+  GPL-3.0-or-later — the same licence as this app.
+  https://github.com/darkxex/ProsperoStore
+- **miniz** (`vendor/miniz/`) — compression used by the update helper to
+  unpack release archives. Copyright 2013-2014 RAD Game Tools and Valve
+  Software; 2010-2014 Rich Geldreich and Tenacious Software LLC. License:
+  MIT (full text bundled at `assets/licenses/miniz-LICENSE.txt`).
+  https://github.com/richgel999/miniz
+
 ## Artwork
 
 - **App icon** — Quran medallion graphic from pngimg.com (item 64755,

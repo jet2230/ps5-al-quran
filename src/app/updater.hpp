@@ -78,6 +78,18 @@ class UpdateManager
     // otherwise. The startup offer shows it in its body.
     std::string available_tag() const;
 
+    // The newer release's download coordinates (kUpdateAvailable): what the
+    // self-update kit's offer needs — the asset's URL, its sha256 hex and its
+    // size in bytes. Empty/0 when no check has found a newer release.
+    std::string available_asset_url() const;
+    std::string available_digest() const;
+    long long available_size() const;
+
+    // Clears what an older build's in-process apply path left staged (the
+    // kit and the helper replaced it). Call from App::init before the first
+    // frame: file work only, no network.
+    void discard_staging();
+
   private:
     struct DownloadCounts
     {
@@ -122,6 +134,10 @@ class UpdateManager
     std::string status_ = "Check now";
     std::string last_error_;
     std::string available_tag_;
+    // The same release's download coordinates, kept for the kit offer.
+    std::string available_asset_url_;
+    std::string available_digest_;
+    long long available_size_ = 0;
     std::thread worker_;
 };
 

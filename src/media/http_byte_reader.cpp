@@ -167,6 +167,12 @@ void HttpByteReader::close()
         curl_slist_free_all(headers_);
         headers_ = nullptr;
     }
+    if (file_ != nullptr)
+    {
+        std::fclose(file_);
+        file_ = nullptr;
+    }
+    file_mode_ = false;
     opened_ = false;
     window_.valid = false;
     window_.data.clear();
@@ -179,8 +185,33 @@ bool HttpByteReader::open(const std::string &url)
     size_ = 0;
     ranges_ok_ = false;
     probe_range_.clear();
-    probing_ = true;
 
+    // Local file mode (owner 2026-12-20): a cached clip plays from disk.
+    // No probe, no curl handle, no fetch thread — read() serves the FILE
+    // directly. A missing or empty file leaves the reader closed, so the
+    // caller's variant ladder falls through to HTTP.
+    if (url_.compare(0, 7, "file://") == 0)
+    {
+        file_ = std::fopen(url_.c_str() + 7, "rb");
+        if (file_ == nullptr)
+            return false;
+        std::fseek(file_, 0, SEEK_END);
+        const long sz = std::ftell(file_);
+        std::fseek(file_, 0, SEEK_SET);
+        if (sz <= 0)
+        {
+            std::fclose(file_);
+            file_ = nullptr;
+            return false;
+        }
+        file_mode_ = true;
+        size_ = static_cast<std::uint64_t>(sz);
+        ranges_ok_ = true;
+        opened_ = true;
+        return true;
+    }
+
+    probing_ = true;
     easy_ = curl_easy_init();
     if (easy_ == nullptr)
         return false;
@@ -320,6 +351,16 @@ bool HttpByteReader::read(std::uint64_t pos, void *dst, std::size_t n)
         return true;
     if (!opened_ || size_ == 0 || pos >= size_)
         return false;
+
+    // Local file mode: straight from disk — no window, no network. The
+    // demuxer's box walk and the sample feed read exactly like HTTP.
+    if (file_mode_)
+    {
+        if (file_ == nullptr || std::fseek(file_, static_cast<long>(pos), SEEK_SET) != 0)
+            return false;
+        const std::size_t got = std::fread(dst, 1, n, file_);
+        return got == n && std::ferror(file_) == 0;
+    }
 
     // Window hit: the contiguous-read cache serves without a request.
     if (window_.valid && pos >= window_.pos && pos + n <= window_.pos + window_.data.size())

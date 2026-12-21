@@ -584,6 +584,9 @@ void UpdateManager::begin_run(bool check_only)
         status_ = "Checking...";
         last_error_.clear();
         available_tag_.clear();
+        available_asset_url_.clear();
+        available_digest_.clear();
+        available_size_ = 0;
     }
     check_only_.store(check_only, std::memory_order_release);
     counts_.written.store(0, std::memory_order_relaxed);
@@ -606,6 +609,38 @@ std::string UpdateManager::available_tag() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return available_tag_;
+}
+
+std::string UpdateManager::available_asset_url() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return available_asset_url_;
+}
+
+std::string UpdateManager::available_digest() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return available_digest_;
+}
+
+long long UpdateManager::available_size() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return available_size_;
+}
+
+void UpdateManager::discard_staging()
+{
+    // The in-process apply path is retired: the kit and the helper replaced
+    // it. What an older build left staged is inert — clear it once at launch
+    // so it cannot eat the disk or confuse a later check.
+    Manifest manifest;
+    std::string error;
+    if (!read_manifest(&manifest, &error))
+        return; // nothing staged: the normal case
+    hui::sys::log("[update] discarding %zu entries left by the retired apply path",
+                  manifest.entries.size());
+    cleanup_staging(manifest.entries);
 }
 
 int UpdateManager::progress_percent() const
@@ -874,6 +909,10 @@ void UpdateManager::run()
     {
         std::lock_guard<std::mutex> lock(mutex_);
         available_tag_ = info.tag_name;
+        // The kit offer's coordinates: the same release the tag names.
+        available_asset_url_ = info.asset_url;
+        available_digest_ = info.asset_digest;
+        available_size_ = info.asset_size;
     }
     if (check_only_.load(std::memory_order_relaxed))
     {

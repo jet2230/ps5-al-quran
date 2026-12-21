@@ -14,6 +14,13 @@
 // Single-threaded use: the decode thread owns one reader per clip. The
 // curl easy handle and every callback user pointer are members, so nothing
 // a callback touches can die mid-transfer (the fetch-crash lesson).
+//
+// Local file mode (owner 2026-12-20): open() also accepts "file://<path>"
+// for clips cached to /app0 — the home backdrop clip downloads once at
+// launch and then plays from disk, instant and network-free. Reads go
+// straight to the FILE (no window, no fetch thread); a missing or empty
+// file fails open(), and the caller's variant ladder falls through to
+// HTTP untouched.
 
 #include "media/mp4_stream.hpp"
 
@@ -21,6 +28,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -151,6 +159,10 @@ class HttpByteReader : public ByteReader
     struct curl_slist *headers_ = nullptr;
     Transfer window_;
     std::size_t prefetch_ = 512 * 1024;
+    // Local file mode (open() with a "file://" URL): the descriptor read()
+    // serves from directly; close() frees it. Never set on the HTTP path.
+    std::FILE *file_ = nullptr;
+    bool file_mode_ = false;
 };
 
 } // namespace alquran::media

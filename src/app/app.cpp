@@ -5,11 +5,14 @@
 
 #include "app/app.hpp"
 #include "app/pack_fetch.hpp"
+#include "app/self_update_ps5.hpp"
 #include "app/uthmani_text.hpp"
 #include "core/save_file.hpp"
 #include "core/version.hpp"
 #include "platform/ps5/system.hpp"
+#include "ui/components/overlay.hpp"
 #include "ui/glyphs.hpp"
+#include "ui/widgets.hpp"
 
 #include <sys/stat.h>
 
@@ -23,6 +26,12 @@
 #include <memory>
 #include <vector>
 
+// The console-proven way out for the kit's apply step: the loader runs the
+// shell's "exit" and the title closes cleanly. Returning from main or calling
+// exit() crashes a native title (see runtime_shims.c), so this is the only
+// sanctioned exit the update flow uses.
+extern "C" int sceSystemServiceLoadExec(const char *path, const char **arguments);
+
 namespace alquran
 {
 
@@ -34,6 +43,13 @@ constexpr float kSafeMargin = 96.0f;
 // clip (Amazon Fire OS, Underwater/Fish) loops behind the menu from launch.
 // Catalog id, matched by ShowcaseVideo::start_loop_single.
 constexpr const char *kHomeBgClipId = "content-3fb8f0dc-83e9-43d8-a500-d95364e60fa4";
+// The title id the update helper looks for (the same pattern build.sh
+// validates in param.json): the kit offer carries it, so the helper finds
+// exactly one installed copy of this title before it swaps anything.
+constexpr const char *kTitleId = "PPSA99040";
+// The countdown before the app closes itself once the helper has staged the
+// update (owner 2026-12-20: "show something like a 5 sec timer").
+constexpr float kUpdateCountdownSeconds = 5.0f;
 // A triangle press shorter than this is a tap (pause/resume); at or above
 // it the hold restarts the current verse from its top.
 constexpr float kTriangleHoldSeconds = 0.6f;
@@ -430,10 +446,9 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     // The CJK face follows the saved translation, before the first frame.
     sync_cjk_face();
 
-    // A previous session may have died mid-apply: the staging folder and
-    // its manifest survived, so finish the swap before the first frame.
-    // File work only -- no network, no UI.
-    updater_.resume_staged_apply();
+    // The in-process apply path is retired (the kit and the helper replaced
+    // it): clear what an older build left staged. File work only, no UI.
+    updater_.discard_staging();
 
     // Recitation: mp3 cache under the reader's data volume, streamed through
     // the mixer's first deck. A cache the volume refuses leaves the player
@@ -469,7 +484,13 @@ bool App::init(const std::string &db_path, const std::string &store_path,
     {
         std::string video_error;
         if (showcase_video_.init(&video_error))
+        {
             showcase_video_ok_ = true;
+            // The home backdrop clip downloads once to /app0 (owner
+            // 2026-12-20: it plays on every launch and every return to the
+            // menu — cached, it starts instantly, network-free).
+            showcase_video_.cache_home_clip(kHomeBgClipId);
+        }
         else
             hui::sys::log("[alquran] showcase video disabled: %s", video_error.c_str());
     }
@@ -587,12 +608,12 @@ bool App::init(const std::string &db_path, const std::string &store_path,
         draw_button_hints(canvas, area, kHints, 2);
     };
 
-    // The modals — restart prompt, update offer, pack-delete and
-    // audio-delete confirms — get the same silent pad as every other
-    // surface: the kit rumbles on activation by default, and a confirm
-    // click should not buzz the pad.
+    // The modals — update offer and failure, pack-delete and audio-delete
+    // confirms — get the same silent pad as every other surface: the kit
+    // rumbles on activation by default, and a confirm click should not buzz
+    // the pad.
     for (hui::ui::Dialog *dialog :
-         {&restart_dialog_, &update_dialog_, &lang_delete_dialog_, &audio_delete_dialog_})
+         {&update_dialog_, &update_error_dialog_, &lang_delete_dialog_, &audio_delete_dialog_})
         dialog->style.sounds.rumble = 0.0f;
 
     // Search: the kit's standard form. The provider runs the Quran-wide
@@ -748,8 +769,13 @@ void App::apply_settings()
     showcase_bar_.style.theme = theme_;
     showcase_bar_.style.placement = hui::ui::LabelPlacement::none;
     showcase_bar_.style.height = 10.0f;
-    restart_dialog_.style.theme = theme_;
     update_dialog_.style.theme = theme_;
+    update_error_dialog_.style.theme = theme_;
+    // The update modal's bar: the showcase treatment — no label, a thin
+    // fill, the app's theme carrying its colours.
+    update_bar_.style.theme = theme_;
+    update_bar_.style.placement = hui::ui::LabelPlacement::none;
+    update_bar_.style.height = 12.0f;
     lang_delete_dialog_.style.theme = theme_;
     audio_delete_dialog_.style.theme = theme_;
     quick_sheet_.style.theme = theme_;
@@ -1130,6 +1156,10 @@ void App::sync_backdrop()
         {
             bg_mode_ = BgMode::kHomeFish;
             showcase_video_.start_loop_single(kHomeBgClipId);
+            // Prime the first Showcase clip while the fish loops (owner
+            // 2026-12-20): the menu -> showcase switch then steals the
+            // pre-opened handoff instead of probing from cold.
+            showcase_video_.prime_first_showcase_clip();
         }
         return;
     case Screen::kShowcase:
@@ -1229,6 +1259,127 @@ void App::draw_showcase_loading_bar(hui::ui::Canvas &canvas, float y)
     showcase_bar_.set_bounds({660.0f, y, 600.0f, 10.0f});
     showcase_bar_.set_value(remaining);
     showcase_bar_.draw(canvas);
+}
+
+void App::start_kit_update(hui::ui::Feedback &feedback)
+{
+    // The offer's coordinates come from the manager's last check; without
+    // them there is nothing to hand the kit.
+    if (update_job_active_ || updater_.available_tag().empty())
+        return;
+    if (about_version_ == "unknown")
+    {
+        show_update_error("The installed version could not be read; the update cannot run.",
+                          feedback);
+        return;
+    }
+    self_update_offer offer{};
+    const auto copy = [](char *dst, std::size_t size, const std::string &src)
+    { std::snprintf(dst, size, "%s", src.c_str()); };
+    copy(offer.title, sizeof(offer.title), kTitleId);
+    copy(offer.name, sizeof(offer.name), "Noble Quran PS5");
+    copy(offer.installed, sizeof(offer.installed), about_version_);
+    copy(offer.available, sizeof(offer.available), updater_.available_tag());
+    // The version doubles as the notification's label: the helper posts
+    // "Noble Quran PS5 was updated to <version>. Open it again."
+    copy(offer.version, sizeof(offer.version), updater_.available_tag());
+    copy(offer.artifact, sizeof(offer.artifact), updater_.available_asset_url());
+    copy(offer.sha256, sizeof(offer.sha256), updater_.available_digest());
+    offer.size = static_cast<std::uint64_t>(updater_.available_size());
+    offer.page[0] = '\0';
+    if (self_update_start(&update_job_, self_update_console::platform(), &offer) != 1)
+    {
+        show_update_error("The update could not be started.", feedback);
+        return;
+    }
+    update_job_active_ = true;
+    update_job_cancel_sent_ = false;
+    update_countdown_ = kUpdateCountdownSeconds;
+    update_status_ = {};
+    update_bar_.set_value(0.0f, true); // a fresh bar for the new job
+    feedback.play(hui::audio::Cue::open);
+    hui::sys::log("[update] kit job started: %s -> %s (%s)", about_version_.c_str(),
+                  offer.available, offer.artifact);
+}
+
+void App::show_update_error(const std::string &reason, hui::ui::Feedback &feedback)
+{
+    hui::sys::log("[update] failed: %s", reason.c_str());
+    hui::ui::DialogContent content;
+    content.icon = hui::ui::StatusKind::danger;
+    content.title = "Update failed";
+    content.body = reason;
+    content.buttons = {{"OK", hui::ui::ButtonKind::primary, false}};
+    content.default_button = 0;
+    update_error_dialog_.open(content, feedback);
+}
+
+void App::draw_update_progress(hui::ui::Canvas &canvas)
+{
+    // The update modal (owner 2026-12-20): the kit's own panel look — a
+    // scrim, the frosted card, the heading and body faces — with the kit's
+    // bar and the phase's words. Built here because the kit's Dialog shows
+    // answers, not a live progress; the early return in update() keeps the
+    // screen behind still while the job runs.
+    hui::gfx::DrawList &list = canvas.list;
+    list.rounded_rect({0.0f, 0.0f, 1920.0f, 1080.0f}, 0.0f,
+                      hui::gfx::Color{0.0f, 0.0f, 0.0f, 0.55f});
+    const hui::gfx::Rect panel{520.0f, 350.0f, 880.0f, 380.0f};
+    draw_overlay_panel(canvas, theme_, panel, true, 0.55f);
+    hui::ui::Painter paint(list, canvas.fonts, theme_, canvas.glass);
+    constexpr float kPadding = 56.0f;
+    constexpr float kHeadingSize = 30.0f;
+    constexpr float kBodySize = 20.0f;
+    float y = panel.y + kPadding;
+    paint.heading("Updating Noble Quran PS5", panel.x + kPadding, y + kHeadingSize * 0.88f,
+                  kHeadingSize, theme_.text, hui::gfx::Align::left);
+    y += kHeadingSize * 0.88f + 34.0f;
+    // The phase's words: the kit's smoothed speed and its "about 20 s left".
+    std::string line;
+    switch (update_status_.phase)
+    {
+    case SELF_UPDATE_STARTING:
+        line = "Starting the update helper...";
+        break;
+    case SELF_UPDATE_DOWNLOADING:
+        line = "Downloading the update";
+        if (update_status_.total > 0)
+        {
+            const int percent = static_cast<int>(100.0 * static_cast<double>(update_status_.done) /
+                                                 static_cast<double>(update_status_.total));
+            line += " — " + std::to_string(percent) + "%";
+        }
+        if (update_status_.time_left[0] != '\0')
+            line += std::string(" — ") + update_status_.time_left;
+        break;
+    case SELF_UPDATE_UNPACKING:
+        line = "Preparing the update...";
+        break;
+    case SELF_UPDATE_READY:
+    {
+        const int seconds = static_cast<int>(std::ceil(std::max(0.0f, update_countdown_)));
+        line = "The update is ready — Noble Quran PS5 closes in " + std::to_string(seconds) + " s.";
+        break;
+    }
+    default:
+        line = "Updating...";
+        break;
+    }
+    for (const std::string &wrapped :
+         hui::ui::wrap_body(paint, line, kBodySize, panel.w - 2.0f * kPadding, 3))
+    {
+        paint.body(wrapped, panel.x + kPadding, y + kBodySize * 0.95f, kBodySize, theme_.text_muted,
+                   hui::gfx::Align::left);
+        y += kBodySize * 1.45f;
+    }
+    // The bar: the kit's spring-eased fill, full once the update is staged.
+    update_bar_.set_bounds(
+        {panel.x + kPadding, panel.y + 250.0f, panel.w - 2.0f * kPadding, 12.0f});
+    update_bar_.draw(canvas);
+    // The way out while the job runs: Circle cancels, and the helper throws
+    // its staging away. Nothing has touched the app folder until then.
+    const hui::ui::Hint cancel[] = {{hui::ui::Button::circle, "Cancel"}};
+    draw_button_hints(canvas, panel, cancel, 1);
 }
 
 void App::rebuild_theme_custom()
@@ -2981,30 +3132,76 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                            std::chrono::steady_clock::now() - pre_t0)
                            .count();
 
-    // An update that landed waits for the restart: prompt once, and its
-    // button exits so the new build runs on the next launch.
-    if (!update_prompt_shown_ && updater_.state() == UpdateManager::State::kApplied)
+    // The kit-driven update (owner 2026-12-20): once started, the job is a
+    // modal — the bar downloads, the countdown closes the app, and the
+    // helper posts the system notification once the title is gone. The kit's
+    // worker thread does the work; this frame polls, drives the countdown
+    // and takes the input, so the screen behind waits. Circle cancels while
+    // the transfer runs or during the countdown (the helper throws its
+    // staging away); nothing is changed on disk until the helper stages.
+    if (update_job_active_)
     {
-        update_prompt_shown_ = true;
-        hui::ui::DialogContent content;
-        content.icon = hui::ui::StatusKind::success;
-        content.title = "Update installed";
-        content.body = "Restart Noble Quran to use the new version.";
-        content.buttons = {{"Restart", hui::ui::ButtonKind::primary, false}};
-        content.default_button = 0;
-        restart_dialog_.open(content, feedback);
-    }
-    // The prompt is modal: while it is open it takes every input, so the
-    // screen behind waits. Its exit animation keeps running after a dismiss.
-    if (restart_dialog_.is_open())
-    {
-        const hui::ui::Event event = restart_dialog_.handle(input, feedback);
-        restart_dialog_.update(dt);
-        if (event == hui::ui::Event::activated)
-            hui::sys::quit(); // [[noreturn]] — the new build runs on relaunch
+        self_update_poll(&update_job_, &update_status_);
+        switch (update_status_.phase)
+        {
+        case SELF_UPDATE_READY:
+            update_bar_.set_value(1.0f);
+            update_countdown_ -= dt;
+            if (input.is_pressed(Action::back) && !update_job_cancel_sent_)
+            {
+                update_job_cancel_sent_ = true;
+                self_update_cancel(&update_job_);
+            }
+            else if (update_countdown_ <= 0.0f)
+            {
+                const bool applied = self_update_apply(&update_job_) == 1;
+                if (applied)
+                {
+                    // The helper holds the go-ahead and waits for this title
+                    // to disappear; the system notification follows.
+                    hui::sys::log("[update] applied — closing the app for the helper");
+                    (void)sceSystemServiceLoadExec("exit", nullptr);
+                }
+                // LoadExec returning means the title is still alive: report
+                // it rather than leaving the user staring at a frozen modal.
+                update_job_active_ = false;
+                self_update_finish(&update_job_);
+                show_update_error(applied ? "The app could not close for the update."
+                                          : "The update helper stopped",
+                                  feedback);
+            }
+            break;
+        case SELF_UPDATE_FAILED:
+            update_job_active_ = false;
+            self_update_finish(&update_job_);
+            show_update_error(update_status_.error[0] != '\0' ? std::string(update_status_.error)
+                                                              : std::string("The update failed"),
+                              feedback);
+            break;
+        case SELF_UPDATE_CANCELLED:
+            update_job_active_ = false;
+            self_update_finish(&update_job_);
+            feedback.play(hui::audio::Cue::back);
+            break;
+        default:
+            if (input.is_pressed(Action::back) && !update_job_cancel_sent_)
+            {
+                update_job_cancel_sent_ = true;
+                self_update_cancel(&update_job_);
+            }
+            break;
+        }
+        if (update_status_.phase == SELF_UPDATE_DOWNLOADING ||
+            update_status_.phase == SELF_UPDATE_UNPACKING)
+        {
+            update_bar_.set_value(update_status_.total > 0
+                                      ? static_cast<float>(update_status_.done) /
+                                            static_cast<float>(update_status_.total)
+                                      : 0.0f);
+        }
+        update_bar_.update(dt);
         return;
     }
-    restart_dialog_.update(dt);
 
     // The startup offer: the check worker stopped at kUpdateAvailable, so a
     // newer release is waiting. Shown once per launch, never when the
@@ -3034,7 +3231,7 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         {
             const int choice = update_dialog_.choice();
             if (choice == 0)
-                updater_.start();
+                start_kit_update(feedback);
             else if (choice == 2)
             {
                 update_suppressed_ = true;
@@ -3046,6 +3243,16 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         return;
     }
     update_dialog_.update(dt);
+
+    // The kit's failure report: modal, one answer, then the Settings row is
+    // again. The job is already finished by the time this opens.
+    if (update_error_dialog_.is_open())
+    {
+        update_error_dialog_.handle(input, feedback);
+        update_error_dialog_.update(dt);
+        return;
+    }
+    update_error_dialog_.update(dt);
 
     // The language-pack delete confirm, opened by Square on the language
     // list. Modal the same way: the list behind waits for the answer.
@@ -3291,16 +3498,24 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
                 // suggest a fault.
                 break;
             case 7:
-                // Check (or re-check) for a newer release; the row's value
-                // follows the worker through every phase. A manual check
-                // re-enables the startup offer: "Do not update" silences
-                // the popup, not the wish to update again later.
-                if (update_suppressed_)
+                // The kit flow (owner 2026-12-20): an offer already found
+                // starts the helper job straight away; otherwise re-check,
+                // and the offer dialog appears when the check lands. A
+                // manual check re-enables the startup offer: "Do not
+                // update" silences the popup, not the wish to update again
+                // later.
+                if (updater_.state() == UpdateManager::State::kUpdateAvailable)
+                    start_kit_update(feedback);
+                else
                 {
-                    update_suppressed_ = false;
-                    store_.set_setting("update_prompt_suppressed", "0");
+                    update_offer_shown_ = false;
+                    if (update_suppressed_)
+                    {
+                        update_suppressed_ = false;
+                        store_.set_setting("update_prompt_suppressed", "0");
+                    }
+                    updater_.check();
                 }
-                updater_.start();
                 feedback.play(hui::audio::Cue::open);
                 break;
             case 8:
@@ -4683,10 +4898,12 @@ void App::draw(hui::ui::Canvas &canvas, float time)
     }
     if (theme_sheet_.visible())
         theme_sheet_.draw(canvas);
-    if (restart_dialog_.visible())
-        restart_dialog_.draw(canvas);
     if (update_dialog_.visible())
         update_dialog_.draw(canvas);
+    if (update_error_dialog_.visible())
+        update_error_dialog_.draw(canvas);
+    if (update_job_active_)
+        draw_update_progress(canvas);
     if (lang_delete_dialog_.visible())
         lang_delete_dialog_.draw(canvas);
     if (audio_delete_dialog_.visible())

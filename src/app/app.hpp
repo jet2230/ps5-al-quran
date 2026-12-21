@@ -9,6 +9,7 @@
 #include "app/palette.hpp"
 #include "app/reading.hpp"
 #include "app/recitation.hpp"
+#include "app/self_update.h"
 #include "app/showcase_video.hpp"
 #include "app/sync_pack.hpp"
 #include "app/themes.hpp"
@@ -143,6 +144,11 @@ class App
     // clip's bring-up starts, empty when its first frame lands. Centred on
     // the entry gate, a thin strip over the frozen frame between clips.
     void draw_showcase_loading_bar(hui::ui::Canvas &canvas, float y);
+    // The kit-driven update (owner 2026-12-20): hand the checked release to
+    // the self-update kit, report its failure, and draw its modal.
+    void start_kit_update(hui::ui::Feedback &feedback);
+    void show_update_error(const std::string &reason, hui::ui::Feedback &feedback);
+    void draw_update_progress(hui::ui::Canvas &canvas);
     // The quick-menu route: the theme list as a right-edge drawer over the
     // LIVE Mushaf, the way the reciter and language pickers keep the Quran
     // view behind them. Walking the list paints each theme on the real view
@@ -419,11 +425,8 @@ class App
     int custom_slot_ = 0;
     int custom_slot_idx_[4] = {0, 0, 0, 0};
     float theme_color_timer_ = 0.22f;
-    // The restart prompt, shown once when an update lands: its button exits
-    // so the new build runs on the next launch. about_version_ is the running
-    // build's contentVersion, shown in the About row instead of a fixed one.
-    hui::ui::Dialog restart_dialog_;
-    bool update_prompt_shown_ = false;
+    // about_version_ is the running build's contentVersion, shown in the
+    // About row instead of a fixed one and carried in the update offer.
     std::string about_version_;
     // The startup update offer: a modal shown once per launch when the
     // background check finds a newer release. "Do not update" persists the
@@ -432,6 +435,19 @@ class App
     hui::ui::Dialog update_dialog_;
     bool update_offer_shown_ = false;
     bool update_suppressed_ = false;
+    // The kit-driven update flow (owner 2026-12-20, after Prospero Store):
+    // the offer dialog stays, but "Update now" hands the release to the
+    // self-update kit — a download bar, a five-second countdown, the app
+    // closes itself, and the helper posts the system notification once the
+    // title is gone. The kit's worker thread does the work; the frame thread
+    // polls update_status_, drives the countdown and draws.
+    self_update_job update_job_ = {};
+    bool update_job_active_ = false;
+    bool update_job_cancel_sent_ = false;
+    float update_countdown_ = 0.0f;
+    self_update_status update_status_ = {};
+    hui::ui::ProgressBar update_bar_;
+    hui::ui::Dialog update_error_dialog_;
     // The language-pack delete confirm: Square on a language row with a
     // pack on disk opens it; Delete removes the file (and the active
     // translation falls back to the bundled English when its pack goes).

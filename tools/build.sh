@@ -349,6 +349,11 @@ mkdir -p "$app/sce_sys" "$app/sce_module"
     --magic "$fself_magic"
 
 cp "$param" "$app/sce_sys/param.json"
+# The self-update helper ships inside the app folder: the update flow sends it
+# to the payload loader, and the release zip (built from this folder) carries
+# it, so an updated copy can update itself again.
+bash "$root/tools/build-self-update-helper.sh" >/dev/null
+cp "$root/build/self-update/self-updater.elf" "$app/self-updater.elf"
 # Says which build this is (docs/PULL_REQUEST_BUILDS.md); a release has none.
 [[ -z ${BUILD_LABEL:-} ]] || printf '%s\n' "$BUILD_LABEL" > "$app/build-label.txt"
 # Third-party notices and licences ship inside the app folder.

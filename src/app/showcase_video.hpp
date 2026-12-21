@@ -31,6 +31,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -50,6 +51,7 @@ namespace alquran::media
 {
 struct VdecFrame;     // defined in media/vdec_native.hpp (PS5-side; the header
                       // stays include-light for app.hpp)
+class VdecNative;     // defined in media/vdec_native.hpp
 class HttpByteReader; // defined in media/http_byte_reader.hpp
 class Mp4Stream;      // defined in media/mp4_stream.hpp
 } // namespace alquran::media
@@ -97,6 +99,20 @@ class ShowcaseVideo
     // dropped and draw() draws nothing (the app's gradient backdrop shows
     // through). Does not join the worker thread — that outlives the screen.
     void stop();
+
+    // Owner 2026-12-20 ("download the looping fish clip to the storage"):
+    // caches a clip to /app0/cache/showcase with a one-shot background
+    // download, so the home backdrop's episodes open from disk — instant,
+    // network-free. A later launch finds the file and skips; playback
+    // (run_clip) prefers the cache for any clip whose file is present and
+    // falls through to the HTTP ladder when it is not.
+    void cache_home_clip(const std::string &clip_id);
+    // Owner 2026-12-20 ("prime the warmer at launch for smooth main menu to
+    // showcase transition"): while the home loop runs, pre-opens the first
+    // clip of the first Showcase visit on the warmer thread. The first
+    // start() reuses that pre-built queue, so the switch steals the handoff
+    // (decoder open + first frame) instead of probe + demux from cold.
+    void prime_first_showcase_clip();
 
     // Frame thread: uploads the newest frame and draws the full-screen quad
     // (slightly dimmed so the verse stays readable). No-op when no frame is
@@ -153,10 +169,13 @@ class ShowcaseVideo
     // dead-host ledger (host → failed opens), worker-thread only. unplayable
     // is the session's bit-depth condemnation (clip ids whose every variant
     // is above 8-bit HEVC): a condemned clip skips without a probe, and the
-    // worker loop counts a skip as neither play nor failure.
+    // worker loop counts a skip as neither play nor failure. parkable marks
+    // an episode of the catalog walk (not the home backdrop's single-clip
+    // loop): a generation change mid-clip parks the whole episode for resume
+    // (see ParkedEpisode) instead of tearing it down.
     bool run_clip(const media::ClipEntry &clip, std::uint64_t generation,
                   std::unordered_map<std::string, int> &host_failures,
-                  std::unordered_set<std::string> &unplayable);
+                  std::unordered_set<std::string> &unplayable, bool parkable);
     // Ratchets the bring-up progress upward (worker-thread only).
     void bump_load(float progress);
     // Variant fallback: the clip's URLs in preference order (1080-SDR →
@@ -183,13 +202,50 @@ class ShowcaseVideo
         std::uint64_t generation = 0;
         std::string url; // the variant that warmed — run_clip tries it first
         bool consumed = false;
+        // True for the launch-primed handoff (owner 2026-12-20): it must
+        // survive the generation bump of the first Showcase entry, so the
+        // steal check accepts it on the clip id alone.
+        bool persistent = false;
         std::unique_ptr<media::HttpByteReader> reader;
         std::unique_ptr<media::Mp4Stream> mp4; // points at reader (heap-stable)
     };
     void warmer_loop();
     // Opens + demuxes one clip for the handoff and stores the result (or a
-    // miss). Helper-thread only; parks on warm_cv_ between targets.
-    void warm_clip(const media::ClipEntry &clip);
+    // miss). Helper-thread only; parks on warm_cv_ between targets. The
+    // persistent flag marks the launch-primed handoff (see Warmed).
+    void warm_clip(const media::ClipEntry &clip, bool persistent);
+    // The home-clip cache (owner 2026-12-20): the download thread body and
+    // the cache path helper.
+    void cache_download_loop(std::string url, std::string dest);
+    static std::string local_clip_path(const std::string &clip_id);
+
+    // ---- pause/resume across screen leaves (owner 2026-12-20) ----
+    // "I go back to the main menu, then back to showcase a different video
+    // starts to buffer up — can we just pause the video that was buffered ...
+    // then the video continues from where it was left."
+    // A catalog clip caught mid-play when the user leaves parks its whole
+    // state here: the open reader, demuxer, hardware decoder and the feed
+    // position. Re-entering Showcase heads the walk with that clip and
+    // run_clip() resumes feeding at the exact sample — no probe, no demux,
+    // no decoder bring-up, no cold frame. The decoder's one-thread contract
+    // holds: parking and resuming both happen on the worker thread. The home
+    // backdrop's single-clip loop never parks (its episodes must not
+    // displace a parked Showcase one).
+    struct ParkedEpisode
+    {
+        ~ParkedEpisode(); // out of line: the media types are complete only in the .cpp
+        std::string clip_id;
+        std::string url; // the variant the episode was feeding from
+        std::unique_ptr<media::HttpByteReader> reader;
+        std::unique_ptr<media::Mp4Stream> mp4; // points at reader (heap-stable)
+        std::unique_ptr<media::VdecNative> vdec;
+        std::size_t sample_idx = 0; // the next sample to feed
+    };
+    // Stores the episode under mutex_ (worker-thread only).
+    void park_episode(const std::string &clip_id, const std::string &url,
+                      std::unique_ptr<media::HttpByteReader> reader,
+                      std::unique_ptr<media::Mp4Stream> mp4,
+                      std::unique_ptr<media::VdecNative> vdec, std::size_t sample_idx);
 
     // ---- frame ring (worker writes, frame thread reads) ----
     static constexpr int kRingSlots = 3;
@@ -221,6 +277,11 @@ class ShowcaseVideo
     std::vector<media::ClipEntry> catalog_; // immutable after init
     std::vector<media::ClipEntry> queue_;   // shuffled order, written by start()
     mutable std::mutex mutex_;              // guards queue_ + clip_id_
+    // The first Showcase visit's pre-built queue (owner 2026-12-20):
+    // prime_first_showcase_clip() fills it at launch; start() consumes it
+    // so its head is the clip the warmer pre-opened.
+    std::vector<media::ClipEntry> prime_queue_;
+    bool prime_pending_ = true; // mutex_: true until the first start()
     std::atomic<std::uint64_t> generation_{0};
     std::atomic<std::uint8_t> state_{0};
     std::string clip_id_;
@@ -263,13 +324,27 @@ class ShowcaseVideo
     std::thread worker_;
     std::atomic<bool> worker_running_{false};
 
+    // The home-clip cache download (owner 2026-12-20): one at a time,
+    // joined by the destructor.
+    std::thread cache_dl_;
+    std::atomic<bool> cache_dl_busy_{false};
+
     // The warmer's state (worker + helper threads, guarded by warm_mtx_).
     std::thread warmer_;
     std::mutex warm_mtx_;
     std::condition_variable warm_cv_;
     media::ClipEntry warm_target_;   // the clip the helper should pre-open
     bool warm_target_done_ = true;   // helper finished (hit or miss) with it
+    bool warm_prime_ = false;        // warm_mtx_: this target is the launch prime
     std::unique_ptr<Warmed> warmed_; // the completed handoff, if any
+    // The episode parked across a leave (mutex_): re-entering Showcase
+    // resumes it at the exact sample. Cleared by the resume take, by a
+    // catalog drop, or by the destructor.
+    std::unique_ptr<ParkedEpisode> parked_;
+    // The queue the worker last copied is the home backdrop's single-clip
+    // loop (start_loop_single): such episodes never park. start() clears it
+    // for catalog walks. Written under mutex_ together with queue_.
+    bool single_loop_queue_ = false;
 };
 
 } // namespace alquran

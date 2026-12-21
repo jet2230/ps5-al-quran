@@ -8,6 +8,7 @@
 
 #include "app/showcase_video.hpp"
 
+#include "app/pack_fetch.hpp"
 #include "core/diag.hpp"
 #include "core/save_file.hpp"
 #include "gfx/draw_list.hpp"
@@ -23,11 +24,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cerrno>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <random>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 namespace alquran
 {
@@ -42,6 +46,13 @@ constexpr float kVideoDim = 0.85f;
 // the same cap the bulk download worker uses; a dead host must not spin.
 // Reaching it is a COOLDOWN, not a quit (see worker_loop).
 constexpr int kMaxConsecutiveFailures = 5;
+
+// The home-clip cache (owner 2026-12-20): /app0 survives app updates, so a
+// downloaded backdrop clip outlives the release that fetched it.
+constexpr const char *kCacheDir = "/app0/cache/showcase";
+// A sane clip download is many MB; anything below this floor is an error
+// page or a truncated transfer, and is never renamed into place.
+constexpr std::size_t kMinCacheBytes = 1u << 20;
 
 // NV12 -> RGB conversion quad. The sources carry no #version line; the kit
 // prepends "#version 460 core". Mirrors media/nv12_convert.cpp (BT.709
@@ -141,6 +152,23 @@ std::string url_host(const std::string &url)
         host = host.substr(0, colon);
     return host;
 }
+
+// mkdir -p for the cache folder (the updater keeps its own copy; this is
+// the cache's). False when a level cannot be created.
+bool mkdir_p(const std::string &path)
+{
+    if (path.empty())
+        return true;
+    struct stat info
+    {
+    };
+    if (stat(path.c_str(), &info) == 0)
+        return S_ISDIR(info.st_mode) != 0;
+    const std::size_t slash = path.find_last_of('/');
+    if (slash != std::string::npos && slash > 0 && !mkdir_p(path.substr(0, slash)))
+        return false;
+    return ::mkdir(path.c_str(), 0777) == 0 || errno == EEXIST;
+}
 } // namespace
 
 ShowcaseVideo::ShowcaseVideo()
@@ -148,6 +176,10 @@ ShowcaseVideo::ShowcaseVideo()
 }
 
 ShowcaseVideo::Warmed::~Warmed()
+{
+}
+
+ShowcaseVideo::ParkedEpisode::~ParkedEpisode()
 {
 }
 
@@ -164,6 +196,8 @@ ShowcaseVideo::~ShowcaseVideo()
     }
     if (warmer_.joinable())
         warmer_.join();
+    if (cache_dl_.joinable())
+        cache_dl_.join();
 }
 
 bool ShowcaseVideo::init(std::string *error)
@@ -229,10 +263,179 @@ void ShowcaseVideo::start()
 {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        queue_ = catalog_;
-        std::shuffle(queue_.begin(), queue_.end(), std::mt19937{seed_from_clock()});
+        if (prime_pending_ && !prime_queue_.empty())
+        {
+            // First visit (owner 2026-12-20): reuse the queue prime() built
+            // at launch, so its head is the clip the warmer pre-opened — the
+            // switch steals the handoff instead of probing from cold.
+            queue_ = prime_queue_;
+            prime_queue_.clear();
+            prime_pending_ = false;
+        }
+        else
+        {
+            queue_ = catalog_;
+            std::shuffle(queue_.begin(), queue_.end(), std::mt19937{seed_from_clock()});
+        }
+        // Resume-first (owner 2026-12-20): a clip the user left mid-play
+        // heads the new walk, so re-entering Showcase continues it exactly
+        // where the menu visit interrupted — not a different clip from
+        // cold. A parked clip that left the catalog falls through to the
+        // fresh walk.
+        if (parked_)
+        {
+            const auto it =
+                std::find_if(queue_.begin(), queue_.end(), [this](const media::ClipEntry &e)
+                             { return e.id == parked_->clip_id; });
+            if (it != queue_.end())
+            {
+                if (it != queue_.begin())
+                    std::iter_swap(queue_.begin(), it);
+                hui::sys::log("[showcase-video] resume: %s heads the walk at sample %zu",
+                              parked_->clip_id.c_str(), parked_->sample_idx);
+            }
+            else
+            {
+                hui::sys::log("[showcase-video] resume: %s left the catalog — fresh walk",
+                              parked_->clip_id.c_str());
+                parked_.reset();
+            }
+        }
+        single_loop_queue_ = false;
     }
     generation_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void ShowcaseVideo::prime_first_showcase_clip()
+{
+    if (catalog_.empty())
+        return;
+    media::ClipEntry target;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!prime_pending_)
+            return; // the first Showcase visit already happened
+        if (prime_queue_.empty())
+        {
+            prime_queue_ = catalog_;
+            std::shuffle(prime_queue_.begin(), prime_queue_.end(), std::mt19937{seed_from_clock()});
+        }
+        if (prime_queue_.empty())
+            return;
+        target = prime_queue_.front();
+    }
+    {
+        std::lock_guard<std::mutex> lock(warm_mtx_);
+        if (warmed_ != nullptr && warmed_->clip_id == target.id)
+            return; // already primed for this clip
+        if (!warm_target_done_)
+            return; // a warm is already running (cannot overlap in practice)
+        warm_target_ = target;
+        warm_prime_ = true;
+        warm_target_done_ = false;
+    }
+    warm_cv_.notify_all();
+    hui::sys::log("[showcase-video][t=%lld] priming first showcase clip %s while home loops",
+                  log_t(), target.id.c_str());
+}
+
+std::string ShowcaseVideo::local_clip_path(const std::string &clip_id)
+{
+    return std::string(kCacheDir) + "/" + clip_id + ".mp4";
+}
+
+void ShowcaseVideo::park_episode(const std::string &clip_id, const std::string &url,
+                                 std::unique_ptr<media::HttpByteReader> reader,
+                                 std::unique_ptr<media::Mp4Stream> mp4,
+                                 std::unique_ptr<media::VdecNative> vdec, std::size_t sample_idx)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    parked_ = std::make_unique<ParkedEpisode>();
+    parked_->clip_id = clip_id;
+    parked_->url = url;
+    parked_->reader = std::move(reader);
+    parked_->mp4 = std::move(mp4);
+    parked_->vdec = std::move(vdec);
+    parked_->sample_idx = sample_idx;
+}
+
+void ShowcaseVideo::cache_home_clip(const std::string &clip_id)
+{
+    media::ClipEntry clip;
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const media::ClipEntry &entry : catalog_)
+        {
+            if (entry.id == clip_id)
+            {
+                clip = entry;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found)
+    {
+        hui::sys::log("[showcase-video] cache: clip %s not in catalog", clip_id.c_str());
+        return;
+    }
+    const std::string dest = local_clip_path(clip_id);
+    struct stat info
+    {
+    };
+    if (stat(dest.c_str(), &info) == 0 && info.st_size >= static_cast<off_t>(kMinCacheBytes))
+    {
+        hui::sys::log("[showcase-video] cache: %s already cached (%lld B)", clip_id.c_str(),
+                      static_cast<long long>(info.st_size));
+        return;
+    }
+    const std::vector<std::string> urls = variant_urls(clip);
+    if (urls.empty())
+    {
+        hui::sys::log("[showcase-video] cache: %s carries no playable variant", clip_id.c_str());
+        return;
+    }
+    if (cache_dl_busy_.exchange(true, std::memory_order_acq_rel))
+        return; // one download at a time
+    if (cache_dl_.joinable())
+        cache_dl_.join(); // reap a finished download before reassigning
+    hui::sys::log("[showcase-video] cache: downloading home clip %s -> %s", clip_id.c_str(),
+                  dest.c_str());
+    cache_dl_ = std::thread(&ShowcaseVideo::cache_download_loop, this, urls.front(), dest);
+}
+
+void ShowcaseVideo::cache_download_loop(std::string url, std::string dest)
+{
+    // The .part name keeps a half-written file out of playback's way; the
+    // rename lands only a complete, sane-sized download. The catalog carries
+    // no digest: the size floor rejects error pages, and the demuxer rejects
+    // anything that is not a playable MP4 at playback time (which then falls
+    // through to the HTTP ladder).
+    const std::string part = dest + ".part";
+    std::string error;
+    bool ok = false;
+    if (mkdir_p(kCacheDir))
+        ok = fetch::fetch_file(url, part, nullptr, &error);
+    else
+        error = "cache dir not creatable";
+    struct stat info
+    {
+    };
+    const long long size =
+        stat(part.c_str(), &info) == 0 ? static_cast<long long>(info.st_size) : 0;
+    if (ok && size >= static_cast<long long>(kMinCacheBytes) &&
+        std::rename(part.c_str(), dest.c_str()) == 0)
+    {
+        hui::sys::log("[showcase-video] cache: %s cached (%lld B)", dest.c_str(), size);
+    }
+    else
+    {
+        hui::sys::log("[showcase-video] cache: download failed (%s; %lld B) — streaming carries",
+                      error.c_str(), size);
+        std::remove(part.c_str());
+    }
+    cache_dl_busy_.store(false, std::memory_order_release);
 }
 
 bool ShowcaseVideo::start_loop_single(const std::string &clip_id)
@@ -251,6 +454,9 @@ bool ShowcaseVideo::start_loop_single(const std::string &clip_id)
             }
         }
         queue_ = ok ? std::vector<media::ClipEntry>{found} : std::vector<media::ClipEntry>{};
+        // The home backdrop's single-clip loop: its episodes never park (a
+        // parked Showcase episode must survive the menu visit).
+        single_loop_queue_ = true;
     }
     if (!ok)
     {
@@ -308,9 +514,11 @@ void ShowcaseVideo::worker_loop()
         served = gen;
 
         std::vector<media::ClipEntry> my_queue;
+        bool parkable = true;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             my_queue = queue_;
+            parkable = !single_loop_queue_;
         }
         if (my_queue.empty())
         {
@@ -398,9 +606,10 @@ void ShowcaseVideo::worker_loop()
                 std::lock_guard<std::mutex> lock(warm_mtx_);
                 warm_target_ = pos + 1 < my_queue.size() ? my_queue[pos + 1] : media::ClipEntry{};
                 warm_target_done_ = false;
+                warm_prime_ = false; // between-clips warms never outlive their generation
             }
             warm_cv_.notify_all();
-            if (run_clip(clip, gen, host_failures, unplayable))
+            if (run_clip(clip, gen, host_failures, unplayable, parkable))
             {
                 failures = 0;
                 ++pos;
@@ -461,6 +670,7 @@ void ShowcaseVideo::warmer_loop()
     while (worker_running_.load(std::memory_order_acquire))
     {
         media::ClipEntry target;
+        bool prime = false;
         {
             std::unique_lock<std::mutex> lock(warm_mtx_);
             warm_cv_.wait(lock,
@@ -474,13 +684,14 @@ void ShowcaseVideo::warmer_loop()
             if (warm_target_.id.empty() || warm_target_done_)
                 continue;
             target = warm_target_;
+            prime = warm_prime_;
         }
-        warm_clip(target);
+        warm_clip(target, prime);
     }
     hui::sys::log("[showcase-video] warmer stopped");
 }
 
-void ShowcaseVideo::warm_clip(const media::ClipEntry &clip)
+void ShowcaseVideo::warm_clip(const media::ClipEntry &clip, bool persistent)
 {
     const std::uint64_t gen = generation_.load(std::memory_order_acquire);
     // The same gates run_clip's fresh path applies, so a doomed clip (no
@@ -527,6 +738,7 @@ void ShowcaseVideo::warm_clip(const media::ClipEntry &clip)
             auto warmed = std::make_unique<Warmed>();
             warmed->clip_id = clip.id;
             warmed->generation = gen;
+            warmed->persistent = persistent;
             warmed->url = url;
             warmed->reader = std::move(reader);
             warmed->mp4 = std::move(mp4);
@@ -544,10 +756,19 @@ void ShowcaseVideo::warm_clip(const media::ClipEntry &clip)
 
 bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generation,
                              std::unordered_map<std::string, int> &host_failures,
-                             std::unordered_set<std::string> &unplayable)
+                             std::unordered_set<std::string> &unplayable, bool parkable)
 {
     if (unplayable.count(clip.id) != 0)
         return false; // condemned for bit depth on an earlier pass
+    // Resume a parked episode (owner 2026-12-20): the clip the user left
+    // mid-play comes back with its reader, demuxer and decoder held across
+    // the visit — the feed continues at the exact sample.
+    std::unique_ptr<ParkedEpisode> resumed;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (parked_ && parked_->clip_id == clip.id)
+            resumed = std::move(parked_);
+    }
     // Warmed handoff (owner 2026-12-19: "continuous bg smooth video"): if the
     // helper thread pre-opened this clip during the previous episode, take it
     // — the probe + demux are already done, and clip_ready_ stays up so the
@@ -556,15 +777,20 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
     std::unique_ptr<Warmed> taken;
     {
         std::lock_guard<std::mutex> lock(warm_mtx_);
-        if (warmed_ && warmed_->clip_id == clip.id && warmed_->generation == generation)
+        // The launch-primed handoff (owner 2026-12-20) survives the entry's
+        // generation bump: it was warmed for exactly this visit.
+        if (warmed_ && warmed_->clip_id == clip.id &&
+            (warmed_->generation == generation || warmed_->persistent))
             taken = std::move(warmed_);
         else
             warmed_.reset(); // stale (skipped clip or new visit): drop it
     }
-    if (!taken)
+    if (!taken && resumed == nullptr)
     {
         // A new clip episode: the gate signals reset with it (the app's
-        // loading bar refills, the transition bar shows until the first frame).
+        // loading bar refills, the transition bar shows until the first
+        // frame). A resumed episode keeps its ready signal — its picture is
+        // warm and the feed restarts within a frame.
         clip_ready_.store(false, std::memory_order_release);
         load_progress_.store(0.0f, std::memory_order_release);
     }
@@ -573,6 +799,18 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
         clip_id_ = clip.id;
     }
     std::vector<std::string> urls = variant_urls(clip);
+    // Local cache first (owner 2026-12-20): the home backdrop clip is
+    // downloaded to /app0 at launch, so its episodes open from disk —
+    // instant, network-free. stat-gated: a missing, empty or too-small file
+    // (a failed download never renames into place) falls through to the
+    // HTTP ladder untouched.
+    const std::string cached = local_clip_path(clip.id);
+    struct stat cached_stat
+    {
+    };
+    if (stat(cached.c_str(), &cached_stat) == 0 &&
+        cached_stat.st_size >= static_cast<off_t>(kMinCacheBytes))
+        urls.insert(urls.begin(), "file://" + cached);
     if (urls.empty())
     {
         hui::sys::log("[showcase-video] clip %s carries no playable variant", clip.id.c_str());
@@ -587,6 +825,16 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
         else if (it != urls.begin())
             std::iter_swap(it, urls.begin());
     }
+    if (resumed)
+    {
+        // The parked variant first; an incomplete park or a URL that left
+        // the catalog drops the resume — the ladder opens fresh.
+        const auto it = std::find(urls.begin(), urls.end(), resumed->url);
+        if (it == urls.end() || !resumed->reader || !resumed->mp4 || !resumed->vdec)
+            resumed.reset();
+        else if (it != urls.begin())
+            std::iter_swap(it, urls.begin());
+    }
     int variants = 0;
     int profile_skips = 0;
 
@@ -597,12 +845,24 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
             return false;
 
         // ---- fetch: probe + range reads through the HTTP reader ----
-        // Heap-owned: the warmed handoff moves its reader + demuxer in
-        // already-opened, and Mp4Stream points at the reader for the whole
-        // feed (the >16 KiB rule keeps both off the stack anyway).
+        // Heap-owned: the warmed handoff and the parked episode move their
+        // reader + demuxer (+ decoder) in already-opened, and Mp4Stream
+        // points at the reader for the whole feed (the >16 KiB rule keeps
+        // both off the stack anyway).
         std::unique_ptr<media::HttpByteReader> reader;
         std::unique_ptr<media::Mp4Stream> mp4;
-        if (taken && !taken->consumed && url == taken->url)
+        std::unique_ptr<media::VdecNative> vdec;
+        std::size_t start_sample = 0;
+        if (resumed && url == resumed->url)
+        {
+            reader = std::move(resumed->reader);
+            mp4 = std::move(resumed->mp4);
+            vdec = std::move(resumed->vdec);
+            start_sample = resumed->sample_idx;
+            hui::sys::log("[showcase-video][t=%lld] %s: resumed at sample %zu — the park held",
+                          log_t(), clip.id.c_str(), start_sample);
+        }
+        else if (taken && !taken->consumed && url == taken->url)
         {
             taken->consumed = true;
             reader = std::move(taken->reader);
@@ -668,14 +928,23 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
         }
 
         // ---- hardware decoder ----
-        media::VdecNative vdec;
-        if (!vdec.open(vcodec, track.width, track.height, track.extradata))
+        // The resumed episode brings its decoder along; a fresh one opens
+        // here. The hardware state stays off the stack (the >16 KiB rule),
+        // which is also what lets the park hold it.
+        bool fresh_decoder = false;
+        if (vdec == nullptr)
         {
-            hui::sys::log("[showcase-video] decoder open failed for %s (%ux%u)", url.c_str(),
-                          track.width, track.height);
-            continue;
+            vdec = std::make_unique<media::VdecNative>();
+            if (!vdec->open(vcodec, track.width, track.height, track.extradata))
+            {
+                hui::sys::log("[showcase-video] decoder open failed for %s (%ux%u)", url.c_str(),
+                              track.width, track.height);
+                continue;
+            }
+            fresh_decoder = true;
         }
-        bump_load(0.65f);
+        if (fresh_decoder)
+            bump_load(0.65f);
         media::BitstreamConfig bc;
         bc.hevc = vcodec == media::VdecCodec::kHevc;
         if (!track.extradata.empty())
@@ -716,16 +985,22 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
         std::vector<std::uint8_t> annexb_buf(max_au * 4 + 16384);
 
         Clock::time_point feed_target = Clock::now();
-        std::size_t sample_idx = 0;
+        std::size_t sample_idx = start_sample;
         bool draining = false;
         bool done = false;
+        // A resumed episode whose parked connection went stale bails to the
+        // next variant (set inside the loop, handled after it).
+        bool stale_resume = false;
         // Episode watchdog (owner 2026-12-18: visits that sat on the gradient
         // / "wavy colours" backdrop): a clip that never delivers a first
         // frame, or stops delivering mid-clip, is abandoned for the next
         // variant instead of riding a 20-30 s timeout chain past the gate.
         const Clock::time_point clip_start = Clock::now();
-        Clock::time_point last_pub = clip_start;
-        bool got_frame = false;
+        // A resumed episode is mid-clip by definition: the gap timer starts
+        // from now and the first-frame watchdog never applies.
+        const bool resuming = vdec != nullptr;
+        Clock::time_point last_pub = resuming ? Clock::now() : clip_start;
+        bool got_frame = resuming;
         while (!done && worker_running_.load(std::memory_order_acquire) &&
                generation_.load(std::memory_order_acquire) == generation)
         {
@@ -773,6 +1048,15 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                     {
                         hui::sys::log("[showcase-video] sample %zu read failed at %s", sample_idx,
                                       url.c_str());
+                        if (resuming)
+                        {
+                            // The parked connection went stale while the
+                            // menu ran: restart this clip from the next
+                            // variant instead of handing the visit to a
+                            // different clip.
+                            stale_resume = true;
+                            break;
+                        }
                         return false;
                     }
                     const auto w1 = Clock::now();
@@ -783,7 +1067,7 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                         hui::sys::log("[showcase-video] sample %zu rewrite failed — skipped",
                                       sample_idx);
                     }
-                    else if (!vdec.send(annexb_buf.data(), annexb_n))
+                    else if (!vdec->send(annexb_buf.data(), annexb_n))
                     {
                         hui::sys::log("[showcase-video] decoder fatal on send (%s)", url.c_str());
                         return false;
@@ -815,7 +1099,7 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
 
             media::VdecFrame frame;
             const auto r0 = Clock::now();
-            const int r = vdec.receive(&frame);
+            const int r = vdec->receive(&frame);
             const auto r1 = Clock::now();
             const long long recv_ms =
                 std::chrono::duration_cast<std::chrono::milliseconds>(r1 - r0).count();
@@ -826,7 +1110,14 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                 if (frame.data != nullptr)
                 {
                     if (!publish_frame(frame, track.width, track.height, generation))
+                    {
+                        // A leave landed inside the slot guard: park as the
+                        // loop exit does, so the episode is not lost.
+                        if (parkable && generation_.load(std::memory_order_acquire) != generation)
+                            park_episode(clip.id, url, std::move(reader), std::move(mp4),
+                                         std::move(vdec), sample_idx);
                         return false;
+                    }
                     got_frame = true;
                     last_pub = Clock::now();
                     if (!clip_ready_.exchange(true, std::memory_order_acq_rel))
@@ -856,7 +1147,7 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
 
             if (!draining && sample_idx >= track.samples.size())
             {
-                vdec.send(nullptr, 0); // end of stream: drain the tail
+                vdec->send(nullptr, 0); // end of stream: drain the tail
                 draining = true;
             }
             if (draining && r == 0)
@@ -882,9 +1173,25 @@ bool ShowcaseVideo::run_clip(const media::ClipEntry &clip, std::uint64_t generat
                 }
             }
         }
-        vdec.close();
-        if (generation_.load(std::memory_order_acquire) != generation)
-            return false; // left mid-clip: not a failure
+        if (stale_resume)
+            continue; // next variant, opened fresh
+        // Park or finish (owner 2026-12-20): a generation change mid-clip is
+        // a leave, not an end. A catalog episode holds its whole state —
+        // reader, demuxer, decoder, feed position — so re-entering Showcase
+        // resumes this clip exactly here; the home loop's single-clip mode
+        // never parks. A finished clip tears down as before.
+        const bool left = generation_.load(std::memory_order_acquire) != generation;
+        if (left && parkable)
+        {
+            hui::sys::log("[showcase-video][t=%lld] clip %s parked at sample %zu/%zu", log_t(),
+                          clip.id.c_str(), sample_idx, track.samples.size());
+            park_episode(clip.id, url, std::move(reader), std::move(mp4), std::move(vdec),
+                         sample_idx);
+            return false;
+        }
+        vdec->close();
+        if (left)
+            return false; // left mid-clip in single-loop mode: not a failure
         hui::sys::log("[showcase-video][t=%lld] clip %s complete", log_t(), clip.id.c_str());
         return true;
     }
