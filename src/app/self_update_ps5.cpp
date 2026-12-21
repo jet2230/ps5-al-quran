@@ -30,6 +30,7 @@
 
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -54,6 +55,9 @@ namespace
 
 constexpr const char *kHelperPath = "/app0/self-updater.elf";
 constexpr const char *kCaBundle = "/app0/assets/certs/cacert.pem";
+// The helper ELF is streamed to the loader in chunks of this size. The chunk
+// buffer must live on the heap, not the stack — see submit() below.
+constexpr std::size_t kHelperChunkBytes = 65536;
 
 // The loader's address block, as the console's net stack expects it: the port
 // in both byte orders, loopback as 0x0100007f (little-endian 127.0.0.1).
@@ -109,18 +113,33 @@ bool submit(int socket, int program)
                       static_cast<unsigned>(result));
         return false;
     }
-    std::uint8_t buffer[65536];
+    // Heap, never stack: submit() runs on the kit's worker thread, which
+    // pthread_create gives the small default stack, and a 64 KiB frame
+    // buffer there overflows the guard page — that SIGSEGV killed the first
+    // hardware run of the update flow (fault write below the frame base).
+    std::uint8_t *const buffer = static_cast<std::uint8_t *>(::malloc(kHelperChunkBytes));
+    if (buffer == nullptr)
+    {
+        hui::sys::log("[self-update] loader: no memory for the helper chunk buffer");
+        return false;
+    }
+    bool done = false;
     for (;;)
     {
-        const auto count = sceKernelRead(program, buffer, sizeof(buffer));
+        const auto count = sceKernelRead(program, buffer, kHelperChunkBytes);
         if (count == 0)
-            return true;
+        {
+            done = true;
+            break;
+        }
         if (count < 0 || !send_all(socket, buffer, static_cast<std::size_t>(count)))
         {
             hui::sys::log("[self-update] loader: the helper could not be sent");
-            return false;
+            break;
         }
     }
+    ::free(buffer);
+    return done;
 }
 
 struct Channel
