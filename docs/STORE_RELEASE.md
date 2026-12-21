@@ -77,8 +77,27 @@ reservations):
   version bumps automatically — updating the record is then just fixing the
   proposed PR.
 
-## Current state (2026-12-19)
+## Current state (2026-12-21)
 
+- Release [`01.000.013`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.013):
+  `PPSA99040.zip` (48,631,686 B, sha256
+  `9fa948f7d53d0a08bf3024e22560363685e4704dbeeb4149cb7ca5df4ff05e0c`),
+  tag on the `contentVersion` bump `12a876f`. Feature release: Showcase
+  pause/resume across menu visits (leaving mid-play parks the episode —
+  reader, demuxer, decoder, feed position — and re-entering resumes the
+  same clip at the exact sample), the home fish clip caching to `/app0`
+  plus first-clip warmer priming at launch, and the kit-based in-app
+  update flow (offer → download bar → 5 s exit countdown → helper swaps
+  files → PS5 system notification), bundling `self-updater.elf`. The
+  packaged `eboot.bin` is
+  `77c8acf830b64258cac7c14e48f46cca43d2265372c7bfd0962de16b55912e54`
+  (55,632,283 B), hardware-verified by the owner 2026-12-21 ("yes it works
+  fine"). Update PR
+  [darkxex/ps5-homebrew-catalog#1958](https://github.com/darkxex/ps5-homebrew-catalog/pull/1958)
+  auto-merged 2026-12-21T07:56:26Z; the store serves 013. The manual-install
+  image `PPSA99040.ffpfsc` (54,001,664 B, sha256
+  `cd94aac2a3402bda01f53bba75d33999442751a7b16655788f7c31f78bbc0c43`)
+  rides along on the release.
 - Release [`01.000.012`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.012):
   `PPSA99040.zip` (48,346,483 B, sha256
   `cdc40b673ed2d2223bf20d2f4adbe8af8516f94e65db27b5356c10a974272790`),

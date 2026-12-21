@@ -196,6 +196,19 @@ path). Recreate that directory and link, then launch again.
   Patterns clip category (legitimate abstract content), not decoder
   garbage. The bundle drops the dead `logo.png` source art (2.2 MB):
   the code reads `logo.rgba`.
+- `01.000.013` — the Showcase pause/resume release. Leaving Showcase
+  mid-play now pauses the clip instead of tearing it down: the episode's
+  reader, demuxer, hardware decoder and feed position are held in memory,
+  and re-entering Showcase resumes the same clip at the exact spot it left
+  (the menu's fish loop cannot displace a parked episode; a stale park
+  restarts the same clip from a fresh connection). The home fish clip
+  caches to `/app0` on first launch and the first catalog clip pre-warms at
+  launch, so Showcase starts warm instead of waiting under the loading
+  gate. Also lands the kit-based in-app update flow: offer → download bar
+  → "closes in 5 s" countdown → clean exit → the bundled `self-updater.elf`
+  helper applies the new files → PS5 system notification.
+  Hardware-verified on console by the owner 2026-12-21 ("yes it works
+  fine").
 - `01.000.012` — the home fish backdrop release. The main menu now loops the
   Siamese Fighting Fish clip behind the UI (`BgMode::kHomeFish`), and the
   backdrop video path was reworked twice over: the decode worker publishes
