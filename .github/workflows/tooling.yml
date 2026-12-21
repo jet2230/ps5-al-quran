@@ -123,16 +123,18 @@ jobs:
             echo "Expected exactly one FFPFSC image and SHA256SUMS." >&2
             exit 1
           fi
-          shopt -s nullglob
-          images=(PPSA*.ffpfsc dist/PPSA*.ffpfsc)
-          checksums=(SHA256SUMS dist/SHA256SUMS)
+          # The runner's gh version decides the extraction layout (flat,
+          # dist/-prefixed, or an artifact-name subdirectory), so locate the
+          # two files by name instead of layout-dependent globs.
+          mapfile -d '' images < <(find . -type f -name 'PPSA*.ffpfsc' -print0)
+          mapfile -d '' checksums < <(find . -type f -name 'SHA256SUMS' -print0)
           if (( ${#images[@]} != 1 || ${#checksums[@]} != 1 )); then
             echo "Release files must be one FFPFSC image and SHA256SUMS." >&2
             exit 1
           fi
           (cd "$(dirname "${checksums[0]}")" && sha256sum -c SHA256SUMS)
-          echo "image=${images[0]}" >> "$GITHUB_OUTPUT"
-          echo "checksum=${checksums[0]}" >> "$GITHUB_OUTPUT"
+          echo "image=${images[0]#./}" >> "$GITHUB_OUTPUT"
+          echo "checksum=${checksums[0]#./}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub release
         env:
@@ -142,20 +144,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          assets=("release/$IMAGE" "release/$CHECKSUM")
-          image_name="${IMAGE##*/}"
-          checksum_name="${CHECKSUM##*/}"
+          # Manual publishing is this repo's release path: the release carries
+          # the store zip and written notes this job cannot produce. If a
+          # release for the tag already exists, leave it untouched — never
+          # delete or replace its assets.
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            while IFS= read -r old_asset; do
-              if [[ $old_asset != "$image_name" && $old_asset != "$checksum_name" ]]; then
-                gh release delete-asset "$GITHUB_REF_NAME" "$old_asset" --yes --repo "$GITHUB_REPOSITORY"
-              fi
-            done < <(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
-              --repo "$GITHUB_REPOSITORY" \
-              --verify-tag \
-              --generate-notes \
-              --title "PS5 Native App Boilerplate $GITHUB_REF_NAME"
+            echo "Release $GITHUB_REF_NAME already exists; leaving it untouched (manual publish path)."
+            exit 0
           fi
+          # Fallback: the tag was pushed without a manual release. Publish the
+          # verified image + checksum so the tag is never left without a
+          # release; upload the store zip and edit the notes afterwards.
+          gh release create "$GITHUB_REF_NAME" "release/$IMAGE" "release/$CHECKSUM" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --generate-notes \
+            --title "Noble Quran PS5 $GITHUB_REF_NAME"
