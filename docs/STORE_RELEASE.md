@@ -79,6 +79,25 @@ reservations):
 
 ## Current state (2026-12-21)
 
+- Release [`01.000.014`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.014):
+  `PPSA99040.zip` (48,631,074 B, sha256
+  `b255fc5830745295e7b3f050a92ca75939659ae4606f9c65e2f56272e6477865`),
+  tag on the `contentVersion` bump `4142830`. Fix release: the kit-based
+  in-app updater crashed on its first hardware run — SIGSEGV seconds
+  after selecting Update, because the helper-launch code streamed
+  `self-updater.elf` through a 64 KB stack buffer on the kit worker's
+  small default thread stack (console crash forensics pinned the faulting
+  frame at -0x10050(%rbp), exactly that buffer). The buffer is heap-
+  allocated now. The full cycle — offer, download bar, 5 s exit countdown,
+  clean exit, PS5 system notification, reopen — was verified end-to-end
+  on console 2026-12-21 ("yes it works"). The packaged `eboot.bin` is
+  `dc28bc7fa01fea0389c1683c756af3ff3f99be3c567187051232a9ef94cc1c77`
+  (55,632,347 B), hardware-verified. Update PR
+  [darkxex/ps5-homebrew-catalog#1959](https://github.com/darkxex/ps5-homebrew-catalog/pull/1959)
+  auto-merged 2026-12-21T08:20:53Z; the store serves 014. The manual-install
+  image `PPSA99040.ffpfsc` (54,001,664 B, sha256
+  `4ae682d4e7ff78eb073362d97b56e750e9145ee62dd254c90d6a4b8ade35f315`)
+  rides along on the release.
 - Release [`01.000.013`](https://github.com/jet2230/ps5-al-quran/releases/tag/01.000.013):
   `PPSA99040.zip` (48,631,686 B, sha256
   `9fa948f7d53d0a08bf3024e22560363685e4704dbeeb4149cb7ca5df4ff05e0c`),

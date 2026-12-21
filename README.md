@@ -196,6 +196,15 @@ path). Recreate that directory and link, then launch again.
   Patterns clip category (legitimate abstract content), not decoder
   garbage. The bundle drops the dead `logo.png` source art (2.2 MB):
   the code reads `logo.rgba`.
+- `01.000.012` — the home fish backdrop release. The main menu now loops the
+  Siamese Fighting Fish clip behind the UI (`BgMode::kHomeFish`), and the
+  backdrop video path was reworked twice over: the decode worker publishes
+  pitched NV12 planes and the GPU converts BT.709 (the 8 MB RGBA upload and
+  34 ms scalar convert are gone), and `HttpByteReader` splices its
+  read-ahead window on straddling reads — removing the ~235 ms freeze that
+  landed every ~6.5 s at window boundaries (root cause named by the new
+  unbuffered diag trail, `dev/vid_diag.txt`; owner-verified: "perfect!").
+  Hardware-verified on console 2026-12-19; see docs/TROUBLESHOOTING.md.
 - `01.000.013` — the Showcase pause/resume release. Leaving Showcase
   mid-play now pauses the clip instead of tearing it down: the episode's
   reader, demuxer, hardware decoder and feed position are held in memory,
@@ -209,15 +218,17 @@ path). Recreate that directory and link, then launch again.
   helper applies the new files → PS5 system notification.
   Hardware-verified on console by the owner 2026-12-21 ("yes it works
   fine").
-- `01.000.012` — the home fish backdrop release. The main menu now loops the
-  Siamese Fighting Fish clip behind the UI (`BgMode::kHomeFish`), and the
-  backdrop video path was reworked twice over: the decode worker publishes
-  pitched NV12 planes and the GPU converts BT.709 (the 8 MB RGBA upload and
-  34 ms scalar convert are gone), and `HttpByteReader` splices its
-  read-ahead window on straddling reads — removing the ~235 ms freeze that
-  landed every ~6.5 s at window boundaries (root cause named by the new
-  unbuffered diag trail, `dev/vid_diag.txt`; owner-verified: "perfect!").
-  Hardware-verified on console 2026-12-19; see docs/TROUBLESHOOTING.md.
+- `01.000.014` — the update-crash fix. The first hardware run of the
+  kit-based in-app updater crashed seconds after selecting Update: the
+  helper-launch code streamed `self-updater.elf` through a 64 KB buffer
+  declared on the stack of the kit's small worker thread, and touching it
+  overflowed the thread's guard page (console crash log: user write to a
+  high unmapped address, faulting frame exactly 64 KiB below its base —
+  the buffer). The buffer now lives on the heap. The full cycle — offer,
+  download bar, 5 s countdown, clean exit, PS5 system notification,
+  reopen — was then verified end-to-end on console 2026-12-21. Caution:
+  the 013 bundle carries the broken updater, so update from 013 through
+  the store; in-app updates work from 014 onward.
 
 The listing + publishing procedure lives in
 [docs/STORE_RELEASE.md](docs/STORE_RELEASE.md); the catalog listing was
