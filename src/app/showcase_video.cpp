@@ -261,6 +261,8 @@ bool ShowcaseVideo::init(std::string *error)
 
 void ShowcaseVideo::start()
 {
+    // A fresh walk starts with no pending resume nudge (owner 2026-12-22).
+    resume_request_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (prime_pending_ && !prime_queue_.empty())
@@ -463,6 +465,8 @@ bool ShowcaseVideo::start_loop_single(const std::string &clip_id)
         hui::sys::log("[showcase-video] loop-single clip %s not in catalog", clip_id.c_str());
         return false;
     }
+    // A fresh loop starts with no pending resume nudge (owner 2026-12-22).
+    resume_request_.store(false, std::memory_order_release);
     generation_.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
@@ -559,19 +563,36 @@ void ShowcaseVideo::worker_loop()
                 {
                     // A whole pass of dead-host skips: rest before the next
                     // pass instead of spinning the lookups — the network may
-                    // be back, and the probes are not free.
+                    // be back, and the probes are not free. The app's
+                    // connectivity probe can wake the rest early (owner
+                    // 2026-12-22: "when the internet connection is picked up
+                    // it let it resume"): on the wake the dead-host ledger
+                    // clears, so the next pass re-probes the hosts the drop
+                    // condemned instead of skipping them all over again.
                     hui::sys::log("[showcase-video] no clip played in a full pass — resting %d s",
                                   kAllDeadRestSeconds);
+                    bool woken = false;
                     for (int i = 0; i < kAllDeadRestSeconds; ++i)
                     {
                         if (!worker_running_.load(std::memory_order_acquire) ||
                             generation_.load(std::memory_order_acquire) != gen)
                             break;
+                        if (resume_request_.exchange(false, std::memory_order_acq_rel))
+                        {
+                            woken = true;
+                            break;
+                        }
                         std::this_thread::sleep_for(std::chrono::seconds(1));
                     }
                     if (!worker_running_.load(std::memory_order_acquire) ||
                         generation_.load(std::memory_order_acquire) != gen)
                         break;
+                    if (woken)
+                    {
+                        hui::sys::log("[showcase-video] connectivity restored — re-probing hosts");
+                        host_failures.clear();
+                        failures = 0;
+                    }
                 }
                 played_since_reshuffle = false;
             }
@@ -637,18 +658,36 @@ void ShowcaseVideo::worker_loop()
                     // permanent give-up killed the backdrop for the session
                     // after one dead-host run. Rest a minute, then the walk
                     // resumes — the host breaker keeps the skipping cheap.
+                    // The connectivity probe wakes the cooldown early (owner
+                    // 2026-12-22) and clears the ledger with it.
                     hui::sys::log("[showcase-video] %d clips in a row failed — cooling down %d s",
                                   failures, kCooldownSeconds);
+                    bool woken = false;
                     for (int i = 0; i < kCooldownSeconds; ++i)
                     {
                         if (!worker_running_.load(std::memory_order_acquire) ||
                             generation_.load(std::memory_order_acquire) != gen)
                             break;
+                        if (resume_request_.exchange(false, std::memory_order_acq_rel))
+                        {
+                            woken = true;
+                            break;
+                        }
                         std::this_thread::sleep_for(std::chrono::seconds(1));
                     }
                     if (!worker_running_.load(std::memory_order_acquire) ||
                         generation_.load(std::memory_order_acquire) != gen)
                         break;
+                    if (woken)
+                    {
+                        // The app confirmed the connection is back: the
+                        // ledger's condemned hosts may answer again, so the
+                        // walk re-probes them. A full cooldown (no wake)
+                        // keeps the ledger — skipping stays cheap while the
+                        // link is still down.
+                        hui::sys::log("[showcase-video] connectivity restored — re-probing hosts");
+                        host_failures.clear();
+                    }
                     failures = 0;
                 }
                 ++pos;

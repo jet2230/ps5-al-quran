@@ -67,6 +67,9 @@ constexpr float kShowcaseUnlockSeconds = 1.0f;
 // How long the unlock hint stays on after a pad press while locked (owner
 // 2026-12-18): the locked display stays clean otherwise.
 constexpr float kShowcaseLockHintSeconds = 3.0f;
+// The showcase internet notice (owner 2026-12-22): the "Connection restored"
+// toast's lifetime after the probe reports the connection back.
+constexpr float kShowcaseRestoredSeconds = 4.0f;
 // The showcase verse stack (owner 2026-12-18): the Arabic and the translation
 // tight together, centred a touch below the middle (the hint strip owns the
 // foot), the title beneath them. Long verses clip at the line caps — the
@@ -1205,6 +1208,13 @@ void App::show_showcase()
     showcase_locked_ = false;
     showcase_lock_hold_ = 0.0f;
     showcase_lock_hint_s_ = 0.0f;
+    // The internet notice resets with the visit (owner 2026-12-22): fresh
+    // probe, no stale banner or toast riding in from the last trip.
+    showcase_probe_prev_ = ConnectivityProbe::Verdict::kUnknown;
+    showcase_video_paused_ = false;
+    showcase_notice_prev_ = false;
+    showcase_restored_s_ = 0.0f;
+    connectivity_.start();
     showcase_video_.start();
     bg_mode_ = BgMode::kShowcase;
     if (recitation_ != nullptr && recitation_->state() == RecitationPlayer::State::kIdle)
@@ -4251,6 +4261,40 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         // lock: the verse the highlight follows must keep advancing.
         if (recitation_ != nullptr)
             recitation_->update(dt);
+        // The internet notice (owner 2026-12-22): the probe verdict is the
+        // trigger. The Showcase backdrop streams from the catalog and the
+        // recitation streams from the probe host, so a confirmed-offline
+        // probe means the screen can't carry on — inform now, resume on the
+        // offline->online edge below; the recitation's own state adapts the
+        // banner's wording in draw(). NOTE: clip_ready() is deliberately NOT
+        // part of this condition — it is the loading-gate flag, true for a
+        // clip's whole life and only cleared when the NEXT clip starts, which
+        // never happens while the link is down; gating on it (the first cut)
+        // froze the notice off entirely. The frame thread only reads atomics.
+        const ConnectivityProbe::Verdict verdict = connectivity_.verdict();
+        showcase_video_paused_ = connectivity_.offline();
+        // The offline -> online edge is the resume moment (owner: "when the
+        // internet connection is picked up it let it resume"): nudge both
+        // players — the recitation's kError retry rides an immediate play()
+        // (the 60 s cooldown would otherwise sit out the notice), and the
+        // backdrop worker wakes from its cooldown through request_resume().
+        // Gated on the verdict transition, not the banner state, so a backdrop
+        // that came ready mid-outage still gets its nudge; the toast only when
+        // the notice had been up.
+        if (showcase_probe_prev_ == ConnectivityProbe::Verdict::kOffline &&
+            verdict == ConnectivityProbe::Verdict::kOnline)
+        {
+            if (showcase_notice_prev_)
+                showcase_restored_s_ = kShowcaseRestoredSeconds;
+            if (recitation_ != nullptr &&
+                recitation_->state() == RecitationPlayer::State::kError)
+                recitation_->play(showcase_sura_, showcase_aya_);
+            showcase_video_.request_resume();
+        }
+        showcase_probe_prev_ = verdict;
+        showcase_notice_prev_ = showcase_video_paused_;
+        if (showcase_restored_s_ > 0.0f)
+            showcase_restored_s_ -= dt;
         // Triangle lock (owner 2026-12-18): a tap locks the screen — every
         // button dead but the Triangle hold that releases it after one
         // second. The hold counts from the lock itself, so one long press
@@ -4339,10 +4383,12 @@ void App::update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feed
         {
             // Leaving stops the recitation — the home screen does not tick
             // the player, so a running verse would stall mid-air. The video
-            // backdrop stops with it (the worker parks at its next boundary).
+            // backdrop stops with it (the worker parks at its next boundary),
+            // and the internet probe disarms with the screen (owner 2026-12-22).
             if (recitation_ != nullptr)
                 recitation_->stop();
             showcase_video_.stop();
+            connectivity_.stop();
             screen_ = Screen::kHome;
             rebuild_home();
             home_.set_active(true);
@@ -4676,14 +4722,25 @@ void App::draw(hui::ui::Canvas &canvas, float time)
         const bool video_ready = showcase_video_.clip_ready();
         if (video_ready)
             showcase_video_seen_ = true;
-        if (showcase_video_ok_ && !showcase_video_seen_ && showcase_load_s_ < kShowcaseGateSeconds)
+        // A confirmed-offline probe breaks the gate early (owner 2026-12-22):
+        // the verse + notice carry over the gradient instead of a loading bar
+        // pointing at a dead network; the worker keeps trying, so a link that
+        // comes back mid-visit still brings the video.
+        if (showcase_video_ok_ && !showcase_video_seen_ && showcase_load_s_ < kShowcaseGateSeconds &&
+            !connectivity_.offline())
         {
             draw_showcase_loading_bar(canvas, 540.0f);
             hui::ui::text(list, fonts_->regular, "Loading background", 960.0f, 588.0f, 24.0f,
                           palette_.text_muted, hui::gfx::Align::center);
             break;
         }
-        showcase_video_.draw(list);
+        // While the notice claims the background is paused, the quad stays
+        // down: the frozen last frame reads as a crash (owner-plan 2026-12-22
+        // recommendation), so the themed gradient carries instead. Skipping
+        // the draw is ring-safe — reading_slot_ stays free, so the worker's
+        // publishes never block on the guard.
+        if (!showcase_video_paused_)
+            showcase_video_.draw(list);
         const AyahInfo *verse = db_.ayah(showcase_sura_, showcase_aya_);
         const SurahInfo *surah = db_.surah(showcase_sura_);
         // The Quran face: Amiri through its own provider when the face loaded
@@ -4878,6 +4935,35 @@ void App::draw(hui::ui::Canvas &canvas, float time)
         // The between-clips transition bar over the frozen frame.
         if (showcase_video_seen_ && !video_ready && !showcase_locked_)
             draw_showcase_loading_bar(canvas, 1044.0f);
+        // The internet notice (owner 2026-12-22): one adapted line up top —
+        // the claims match what is ACTUALLY paused. A cached recitation
+        // carries on and is named as continuing; a recitation that reached a
+        // verse with no local copy (kError) joins the notice; a recitation
+        // the user paused (or never started) is not named at all. Shown in
+        // lock mode too — the notice IS the "inform" ask, and the top band is
+        // clear in both modes. The restored toast replaces it for a few
+        // seconds once the connection is back.
+        if (showcase_restored_s_ > 0.0f)
+        {
+            draw_shadowed_text(list, fonts_->regular, "Connection restored", 960.0f, 60.0f, 24.0f,
+                               hui::gfx::Align::center, palette_.text);
+        }
+        else if (showcase_video_paused_)
+        {
+            const RecitationPlayer::State rstate =
+                recitation_ != nullptr ? recitation_->state() : RecitationPlayer::State::kIdle;
+            std::string notice;
+            if (rstate == RecitationPlayer::State::kError)
+                notice = "No internet connection — recitation and background paused. "
+                         "Playing resumes when the connection returns.";
+            else if (rstate == RecitationPlayer::State::kPlaying ||
+                     rstate == RecitationPlayer::State::kLoading)
+                notice = "No internet connection — background paused. Recitation continues.";
+            else
+                notice = "No internet connection — background paused.";
+            draw_shadowed_text(list, fonts_->regular, notice, 960.0f, 60.0f, 22.0f,
+                               hui::gfx::Align::center, palette_.text);
+        }
         break;
     }
     }

@@ -150,6 +150,16 @@ class ShowcaseVideo
     {
         return written_.load(std::memory_order_acquire) > 0;
     }
+    // Owner 2026-12-22 (Showcase internet notice): the app calls this when
+    // its connectivity probe reports the connection is back, so the worker's
+    // cooldown / all-dead rests wake early and re-probe the hosts instead of
+    // sitting out the full sleep with the dead-host ledger still closed.
+    // Frame-thread safe; the flag is consumed by the next rest the worker
+    // reaches (start()/start_loop_single() clear a stale one).
+    void request_resume()
+    {
+        resume_request_.store(true, std::memory_order_release);
+    }
     // Jitter forensics (owner 2026-12-18): microseconds the last publish
     // spent in the NV12->RGBA convert — the worker-side CPU hog suspect.
     std::atomic<long long> dbg_publish_us_{0};
@@ -288,6 +298,10 @@ class ShowcaseVideo
     // The loading gate's two signals (worker writes, frame thread reads).
     std::atomic<float> load_progress_{0.0f};
     std::atomic<bool> clip_ready_{false};
+    // App -> worker: connectivity restored (request_resume()). Consumed by
+    // the cooldown / all-dead rest loops, which clear the dead-host ledger
+    // with it; cleared by start()/start_loop_single().
+    std::atomic<bool> resume_request_{false};
 
     Slot slots_[kRingSlots];
     std::atomic<std::uint64_t> written_{0}; // worker: next seq to write

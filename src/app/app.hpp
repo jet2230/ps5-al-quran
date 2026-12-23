@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "app/connectivity.hpp"
 #include "app/languages.hpp"
 #include "app/palette.hpp"
 #include "app/reading.hpp"
@@ -529,6 +530,19 @@ class App
     bool showcase_locked_ = false;
     float showcase_lock_hold_ = 0.0f;
     float showcase_lock_hint_s_ = 0.0f;
+    // ---- showcase internet notice (owner 2026-12-22) ----
+    // "if internet is ever disconnected, and the feature can not carry on
+    // because of it then the user needs to be informed, then when the
+    // internet connection is picked up it let it resume." The probe arms on
+    // Showcase entry; the update loop derives the notice from the probe
+    // verdict + the recitation's kError + the backdrop's clip_ready (a
+    // cached recitation carries on and is never named as paused), nudges
+    // both players on the recovery edge, and counts the restored toast.
+    ConnectivityProbe connectivity_;
+    ConnectivityProbe::Verdict showcase_probe_prev_ = ConnectivityProbe::Verdict::kUnknown;
+    bool showcase_video_paused_ = false; // this frame's video claim (draw reads it)
+    bool showcase_notice_prev_ = false; // last frame's notice (toast edge)
+    float showcase_restored_s_ = 0.0f;  // "Connection restored" toast countdown
     // The bar itself, themed with the app.
     hui::ui::ProgressBar showcase_bar_;
     // The Showcase Quran's own typography (owner 2026-12-18): Amiri through
